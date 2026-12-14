@@ -1,0 +1,5 @@
+[
+  {"id": "search-read", "prompt": "在我的筆記裡找部署服務的步驟，告訴我第一步是什麼。", "expect": {"answer_contains": ["備份"]}},
+  {"id": "collection", "prompt": "列出我有哪些知識庫。", "expect": {"answer_contains": ["work"]}},
+  {"id": "propose", "prompt": "在部署筆記最後提出修改：加上一行「完成後檢查日誌」。", "expect": {"proposal_contains": "完成後檢查日誌", "proposal_for": "工作/部署.md"}}
+]

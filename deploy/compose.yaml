@@ -1,0 +1,32 @@
+# Mokura 服務端。資料庫使用既有的 PostgreSQL 相容資料庫，這裡不另起資料庫容器。
+#
+# 準備（在 deploy/ 底下）：
+#   config/mokura.toml   data_dir = "/data"、listen = "0.0.0.0:8787"、allow_all_interfaces = true，
+#                        [database] password_file = "/run/secrets/db-password"
+#   db-password          資料庫密碼一行；容器內以 uid 10001 讀取：
+#                        sudo chown 10001 db-password && sudo chmod 400 db-password
+#   MOKURA_BIND=<區網位址> docker compose up -d --build
+services:
+  mokura:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: mokura
+    restart: unless-stopped
+    # 停止時等寫入與推送完成
+    stop_grace_period: 60s
+    # 只開在指定的監聽位址
+    ports:
+      - "${MOKURA_BIND:?請指定要監聽的 IP 位址}:8787:8787"
+    volumes:
+      - ${MOKURA_CONFIG_DIR:-./config}:/etc/mokura:ro
+      - mokura-data:/data
+    secrets:
+      - db-password
+
+secrets:
+  db-password:
+    file: ${MOKURA_DB_PASSWORD_FILE:-./db-password}
+
+volumes:
+  mokura-data:

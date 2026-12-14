@@ -1,0 +1,25 @@
+[package]
+name = "mokura-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+dirs = "6"
+gpui-kit = { version = "=0.13.0", features = ["tree-sitter-markdown"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
+mokura-client = { version = "0.1.0", path = "../mokura-client" }
+mokura-core = { path = "../mokura-core", features = ["logging", "sqlite-index"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+mokura-server = { path = "../mokura-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }

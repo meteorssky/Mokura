@@ -1,0 +1,63 @@
+# Mokura 服務端設定範例。相對路徑以這個檔案所在資料夾為準。
+
+# 只填要提供服務的網路介面。預設 127.0.0.1:8787（只有本機）。
+listen = "127.0.0.1:8787"
+# 在容器內監聽 0.0.0.0 時才需要開啟
+# allow_all_interfaces = true
+
+# Git 目錄、索引、狀態檔都放這裡
+data_dir = "data"
+# 筆記庫，預設 data_dir/vault
+# vault_dir = "/srv/notes"
+
+# 服務端（Web／API／MCP）接受的 Host 名稱（本機位址一律接受）
+# allowed_hosts = ["<your-domain>", "<your-domain>:8787"]
+
+# 反向代理的位址（單一 IP，不支援網段）。只有來自這些位址的連線才採信 X-Real-IP，
+# 用於限流與驗證失敗日誌。nginx 在同一台主機時填 127.0.0.1；沒有代理就不要設。
+# trusted_proxies = ["127.0.0.1"]
+
+# agent 看不到的資料夾；單篇可用 front matter `private: true`
+exclude_from_agents = []
+
+# 日誌寫到 <log_dir>/yyyy-MM-dd.log，保留 14 天，同時輸出到標準錯誤。未設定時是 data_dir/logs（有原始碼的機器是專案根目錄的 logs/）
+# log_dir = "data/logs"
+
+# 允許別台電腦用明文 HTTP 登入。密碼與會話會以明文傳輸，正式環境不要開。
+# allow_insecure_http = true
+
+# Web 登入閒置多久後失效。密碼用 `mokura-server -c mokura.toml user set-password` 設定
+session_idle_hours = 72
+# Web 登入最長有效天數（絕對效期），超過必須重新登入
+# session_max_days = 30
+# 允許點陣圖附件直接在分頁預覽（預設 false 一律強制下載；svg／pdf 永遠強制下載）
+# inline_attachments = false
+
+# 讓區網內的電腦下載桌面版。資料夾內放 release.toml、執行檔與 <執行檔>.minisig
+# release_dir = "release"
+
+# PostgreSQL 相容資料庫。密碼不寫在這裡：
+# 用 password_env 指定的環境變數，或 password_file 指定的檔案（權限 600）。
+[database]
+host = "<db-host>"
+port = 5432
+database = "<db-name>"
+user = "<db-user>"
+password_env = "MOKURA_DB_PASSWORD"
+# password_file = "db-password"
+# verify-full（預設，驗證憑證）、require（只加密）、disable（明文，不建議）
+tls = "verify-full"
+# 伺服器憑證不是公開 CA 簽發時指定
+# ca_file = "db-ca.crt"
+
+[git]
+# 建議使用 SHA-256 物件格式的遠端 Git 儲存庫並走 SSH
+# remote = "ssh://git@<git-host>/<user>/<notes-repo>.git"
+watch_seconds = 5
+
+[limits]
+note_bytes = 1048576
+attachment_bytes = 10485760
+requests_per_minute = 600
+failed_logins_per_minute = 30
+agent_writes_per_hour = 60

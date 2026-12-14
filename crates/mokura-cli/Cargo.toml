@@ -1,0 +1,25 @@
+[package]
+name = "mokura-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+mokura-client = { version = "0.1.0", path = "../mokura-client" }
+mokura-core = { version = "0.1.0", path = "../mokura-core" }
+serde_json = "1"
+toml = "1"
+
+[[bin]]
+name = "mokura"
+path = "src/main.rs"
+
+[dev-dependencies]
+mokura-server = { path = "../mokura-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }

@@ -1,0 +1,34 @@
+# 用 nginx 終結 HTTPS。Debian／Ubuntu：放到 /etc/nginx/conf.d/mokura.conf。
+# 要改的地方：<your-domain>（網域或區網主機名稱）、<your-server-ip>、憑證路徑。
+#
+# 服務端設定要和這裡一致（/etc/mokura/mokura.toml）：
+#   listen = "127.0.0.1:8787"                          只聽本機，避免繞過 nginx
+#   allowed_hosts = ["<your-domain>", "<your-server-ip>"]  server_name 的每個名稱都要列
+#   trusted_proxies = ["127.0.0.1"]                    nginx 連到服務端時使用的位址
+
+server {
+    listen 443 ssl;
+    server_name <your-domain> <your-server-ip>;
+
+    ssl_certificate     /etc/nginx/mokura/server.crt;
+    ssl_certificate_key /etc/nginx/mokura/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # 要大於附件與筆記請求的上限（預設 [limits] 約 10 MiB）
+    client_max_body_size 11m;
+    # 網址可能含分享密鑰、筆記路徑與搜尋字串；服務端自己有請求日誌
+    access_log off;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        # 保留原本的 Host（含連接埠）：Host 白名單與同源檢查都用它
+        proxy_set_header Host $http_host;
+        # 一定要覆寫客戶端送來的值；限流與 fail2ban 依這個位址
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        # MCP 的串流回應不緩衝
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}

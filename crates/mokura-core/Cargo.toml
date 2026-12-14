@@ -1,0 +1,33 @@
+[package]
+name = "mokura-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# 桌面版本機模式的 SQLite 索引（DBM-20）；服務端用 PostgreSQL，不需要
+sqlite-index = ["dep:rusqlite"]
+# 服務端與桌面版的檔案日誌（DL-060）
+logging = ["dep:jiff", "dep:tracing", "dep:tracing-subscriber"]
+
+[dependencies]
+ammonia = "4"
+ferrous-opencc = "0.4"
+jiff = { version = "0.2", optional = true }
+pulldown-cmark = { version = "0.13", features = ["html"] }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+toml = "1"
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+trash = "5"
+unicode-normalization = "0.1"
+yaml-rust2 = "0.13"
+
+[dev-dependencies]
+proptest = "1"

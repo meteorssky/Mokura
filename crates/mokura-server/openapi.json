@@ -1,0 +1,2482 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Mokura API",
+  "version": "1",
+  "description": "路徑參數 {path} 可含 /。寫入一律經過單一寫入器並產生一個 Git commit。"
+ },
+ "servers": [
+  {
+   "url": "/api/v1"
+  }
+ ],
+ "security": [
+  {
+   "token": []
+  },
+  {
+   "session": []
+  }
+ ],
+ "paths": {
+  "/capabilities": {
+   "get": {
+    "summary": "能力清單與最低客戶端版本",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Capabilities"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/status": {
+   "get": {
+    "summary": "推送與索引狀態",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Status"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/notes": {
+   "get": {
+    "summary": "列出筆記",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "notes": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Summary"
+           }
+          }
+         },
+         "required": [
+          "notes"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "folder",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "collection",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "since",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ]
+   },
+   "post": {
+    "summary": "建立筆記",
+    "responses": {
+     "201": {
+      "description": "已建立",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "200": {
+      "description": "dry_run：只回報會發生什麼",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "content": {
+          "type": "string"
+         },
+         "dry_run": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "path",
+         "content"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/notes/{path}": {
+   "get": {
+    "summary": "讀取筆記或某個章節",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Note"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "section",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   },
+   "put": {
+    "summary": "更新；必須帶 base_hash",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "content": {
+          "type": "string"
+         },
+         "base_hash": {
+          "type": "string"
+         },
+         "dry_run": {
+          "type": "boolean"
+         },
+         "on_conflict": {
+          "enum": [
+           "reject",
+           "copy"
+          ]
+         }
+        },
+        "required": [
+         "content",
+         "base_hash"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "刪除（可從歷程還原）",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "base_hash",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "dry_run",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean"
+      }
+     }
+    ]
+   }
+  },
+  "/append": {
+   "post": {
+    "summary": "追加到檔尾或章節末尾",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         },
+         "heading": {
+          "type": "string"
+         },
+         "dry_run": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "path",
+         "text"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/move": {
+   "post": {
+    "summary": "改名或移動",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "from": {
+          "type": "string"
+         },
+         "to": {
+          "type": "string"
+         },
+         "base_hash": {
+          "type": "string"
+         },
+         "dry_run": {
+          "type": "boolean"
+         },
+         "update_links": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "from",
+         "to"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/outline/{path}": {
+   "get": {
+    "summary": "大綱",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "headings": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Heading"
+           }
+          }
+         },
+         "required": [
+          "headings"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/backlinks/{path}": {
+   "get": {
+    "summary": "反向連結",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "notes": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Summary"
+           }
+          }
+         },
+         "required": [
+          "notes"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/search": {
+   "get": {
+    "summary": "全文搜尋",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "results": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Hit"
+           }
+          }
+         },
+         "required": [
+          "results"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "collection",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ]
+   }
+  },
+  "/collections": {
+   "get": {
+    "summary": "知識庫",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "collections": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Collection"
+           }
+          }
+         },
+         "required": [
+          "collections"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/projects": {
+   "get": {
+    "summary": "專案與群組（F29、W14）",
+    "description": "專案就是知識庫；群組是 `.mokura/collections.toml` 選用的 `[groups]`，只用於整理與篩選，不改變權限。只列出呼叫者看得到的專案與筆記。",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Projects"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/history/{path}": {
+   "get": {
+    "summary": "版本清單",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "versions": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Revision"
+           }
+          }
+         },
+         "required": [
+          "versions"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ]
+   }
+  },
+  "/versions/{path}": {
+   "get": {
+    "summary": "指定版本內容",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "content": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "content"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "rev",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/diff/{path}": {
+   "get": {
+    "summary": "兩版本差異",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "diff": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "diff"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/deleted": {
+   "get": {
+    "summary": "最近刪除",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "deleted": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Revision"
+           }
+          }
+         },
+         "required": [
+          "deleted"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/restore": {
+   "post": {
+    "summary": "還原某個版本",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "rev": {
+          "type": "string"
+         },
+         "dry_run": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "path",
+         "rev"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/attachments": {
+   "post": {
+    "summary": "上傳附件",
+    "responses": {
+     "201": {
+      "description": "已建立",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "extension",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/files/{path}": {
+   "get": {
+    "summary": "下載附件",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/proposals": {
+   "get": {
+    "summary": "待審核的提案",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "proposals": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Proposal"
+           }
+          }
+         },
+         "required": [
+          "proposals"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "提出新筆記或修改",
+    "responses": {
+     "201": {
+      "description": "已建立",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "type": "object",
+          "properties": {
+           "kind": {
+            "const": "note"
+           },
+           "title": {
+            "type": "string"
+           },
+           "content": {
+            "type": "string"
+           },
+           "collection": {
+            "type": "string"
+           },
+           "reason": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "kind",
+           "title",
+           "content",
+           "reason"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "kind": {
+            "const": "edit"
+           },
+           "path": {
+            "type": "string"
+           },
+           "base_hash": {
+            "type": "string"
+           },
+           "content": {
+            "type": "string"
+           },
+           "reason": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "kind",
+           "path",
+           "base_hash",
+           "content",
+           "reason"
+          ],
+          "additionalProperties": false
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "/proposals/accept": {
+   "post": {
+    "summary": "接受提案",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "to": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/proposals/reject": {
+   "post": {
+    "summary": "拒絕提案",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/tokens": {
+   "get": {
+    "summary": "列出 token",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "tokens": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Token"
+           }
+          }
+         },
+         "required": [
+          "tokens"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "發行 token",
+    "responses": {
+     "201": {
+      "description": "已建立",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "token": {
+           "type": "string"
+          },
+          "info": {
+           "$ref": "#/components/schemas/Token"
+          }
+         },
+         "required": [
+          "token",
+          "info"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "label": {
+          "type": "string"
+         },
+         "kind": {
+          "enum": [
+           "user",
+           "agent",
+           "device"
+          ]
+         },
+         "scope": {
+          "enum": [
+           "read",
+           "inbox",
+           "write"
+          ]
+         },
+         "days": {
+          "type": "integer"
+         },
+         "collections": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "label",
+         "kind",
+         "scope"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/tokens/{which}": {
+   "delete": {
+    "summary": "撤銷 token",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "revoked": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "revoked"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "which",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/render": {
+   "post": {
+    "summary": "Markdown 轉成過濾後的 HTML",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "content": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path",
+         "content"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "html": {
+           "type": "string"
+          },
+          "warning": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "html",
+          "warning"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/presence": {
+   "post": {
+    "summary": "回報開啟中並取得其他開啟者",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "client": {
+          "type": "string"
+         },
+         "leaving": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "path",
+         "client"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "others": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "hash": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "others",
+          "hash"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/shares": {
+   "get": {
+    "summary": "分享連結清單",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "shares": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Share"
+           }
+          }
+         },
+         "required": [
+          "shares"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "建立唯讀分享連結",
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "url": {
+           "type": "string"
+          },
+          "share": {
+           "$ref": "#/components/schemas/Share"
+          }
+         },
+         "required": [
+          "url",
+          "share"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/shares/{id}": {
+   "delete": {
+    "summary": "撤銷分享",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "revoked": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "revoked"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/desktop": {
+   "get": {
+    "summary": "可下載的桌面版",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "version": {
+           "type": "string"
+          },
+          "file": {
+           "type": "string"
+          },
+          "size": {
+           "type": "integer"
+          },
+          "signature": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "version",
+          "file",
+          "size",
+          "signature"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/desktop/download": {
+   "get": {
+    "summary": "下載桌面版",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "token": {
+    "type": "http",
+    "scheme": "bearer"
+   },
+   "session": {
+    "type": "apiKey",
+    "in": "cookie",
+    "name": "__Host-mokura",
+    "description": "Web 登入（/web/login）。非 GET 請求另需 X-Mokura-CSRF"
+   }
+  },
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "object",
+      "properties": {
+       "code": {
+        "type": "string",
+        "enum": [
+         "invalid_request",
+         "invalid_name",
+         "unauthorized",
+         "forbidden",
+         "not_found",
+         "method_not_allowed",
+         "already_exists",
+         "conflict",
+         "too_large",
+         "rate_limited",
+         "client_outdated",
+         "unsupported",
+         "internal"
+        ]
+       },
+       "message": {
+        "type": "string"
+       },
+       "hint": {
+        "type": "string"
+       },
+       "current_hash": {
+        "type": "string"
+       },
+       "current_content": {
+        "type": "string"
+       },
+       "retry_after": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "code",
+       "message",
+       "hint"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "additionalProperties": false
+   },
+   "Note": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "content": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "kb": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "modified": {
+      "type": "integer"
+     },
+     "private": {
+      "type": "boolean"
+     },
+     "conflict_of": {
+      "type": "string"
+     },
+     "warning": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "content",
+     "hash",
+     "title",
+     "tags",
+     "kb",
+     "modified",
+     "private"
+    ],
+    "additionalProperties": false
+   },
+   "Summary": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string"
+     },
+     "modified": {
+      "type": "integer"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "kb": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "conflict_of": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "title",
+     "hash",
+     "modified",
+     "tags",
+     "kb"
+    ],
+    "additionalProperties": false
+   },
+   "Hit": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string"
+     },
+     "modified": {
+      "type": "integer"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "kb": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "conflict_of": {
+      "type": "string"
+     },
+     "snippet": {
+      "type": "string"
+     },
+     "score": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "path",
+     "title",
+     "hash",
+     "modified",
+     "tags",
+     "kb",
+     "snippet",
+     "score"
+    ],
+    "additionalProperties": false
+   },
+   "Written": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string"
+     },
+     "commit": {
+      "type": "string"
+     },
+     "changed": {
+      "type": "boolean"
+     },
+     "dry_run": {
+      "type": "boolean"
+     },
+     "links": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "path",
+     "hash",
+     "changed",
+     "dry_run"
+    ],
+    "additionalProperties": false
+   },
+   "Revision": {
+    "type": "object",
+    "properties": {
+     "commit": {
+      "type": "string"
+     },
+     "time": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "change": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "commit",
+     "time",
+     "source",
+     "path",
+     "change"
+    ],
+    "additionalProperties": false
+   },
+   "Heading": {
+    "type": "object",
+    "properties": {
+     "level": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string"
+     },
+     "bytes": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "level",
+     "title",
+     "bytes"
+    ],
+    "additionalProperties": false
+   },
+   "Collection": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "folders": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "notes": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "folders",
+     "notes"
+    ],
+    "additionalProperties": false
+   },
+   "Project": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "folders": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "group": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "所屬群組；null 表示沒有列在任何群組（「其他」）"
+     },
+     "notes": {
+      "type": "integer"
+     },
+     "paths": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "屬於這個專案、且呼叫者看得到的筆記"
+     }
+    },
+    "required": [
+     "name",
+     "folders",
+     "group",
+     "notes",
+     "paths"
+    ],
+    "additionalProperties": false
+   },
+   "ProjectGroup": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "projects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "name",
+     "projects"
+    ],
+    "additionalProperties": false
+   },
+   "Projects": {
+    "type": "object",
+    "properties": {
+     "projects": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Project"
+      }
+     },
+     "groups": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ProjectGroup"
+      }
+     },
+     "uncategorized": {
+      "type": "integer",
+      "description": "看得到、但不屬於任何專案的筆記數"
+     },
+     "warnings": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "設定檔的問題；只給不受限的使用者本人"
+     }
+    },
+    "required": [
+     "projects",
+     "groups",
+     "uncategorized",
+     "warnings"
+    ],
+    "additionalProperties": false
+   },
+   "Proposal": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "agent": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "reason": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "created": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "proposal_for": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "base_hash": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "stale": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "path",
+     "agent",
+     "reason",
+     "created",
+     "proposal_for",
+     "base_hash",
+     "stale"
+    ],
+    "additionalProperties": false
+   },
+   "Token": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "user",
+       "agent",
+       "device"
+      ]
+     },
+     "scope": {
+      "enum": [
+       "read",
+       "inbox",
+       "write",
+       "admin"
+      ]
+     },
+     "collections": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "created": {
+      "type": "integer"
+     },
+     "expires": {
+      "type": "integer"
+     },
+     "last_used": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "revoked": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "kind",
+     "scope",
+     "collections",
+     "created",
+     "expires",
+     "last_used",
+     "revoked"
+    ],
+    "additionalProperties": false
+   },
+   "Principal": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "scope": {
+      "type": "string"
+     },
+     "collections": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "kind",
+     "scope",
+     "collections"
+    ],
+    "additionalProperties": false
+   },
+   "Capabilities": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "api": {
+      "type": "string"
+     },
+     "min_client": {
+      "type": "string"
+     },
+     "features": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "limits": {
+      "type": "object",
+      "properties": {
+       "note_bytes": {
+        "type": "integer"
+       },
+       "attachment_bytes": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "note_bytes",
+       "attachment_bytes"
+      ],
+      "additionalProperties": false
+     },
+     "token": {
+      "$ref": "#/components/schemas/Principal"
+     }
+    },
+    "required": [
+     "version",
+     "api",
+     "min_client",
+     "features",
+     "limits",
+     "token"
+    ],
+    "additionalProperties": false
+   },
+   "Status": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "indexed_notes": {
+      "type": "integer"
+     },
+     "remote_configured": {
+      "type": "boolean"
+     },
+     "unpushed_commits": {
+      "type": "integer"
+     },
+     "index_pending": {
+      "type": "boolean"
+     },
+     "push": {
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "version",
+     "indexed_notes",
+     "remote_configured",
+     "unpushed_commits",
+     "index_pending",
+     "push"
+    ],
+    "additionalProperties": false
+   },
+   "Share": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "created": {
+      "type": "integer"
+     },
+     "expires": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "revoked": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "path",
+     "created",
+     "expires",
+     "revoked"
+    ],
+    "additionalProperties": false
+   }
+  }
+ }
+}

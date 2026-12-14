@@ -1,0 +1,33 @@
+/* 提示區塊（E29）。Web 版預覽與分享頁共用；顏色與桌面版 preview.rs 一致。 */
+blockquote.alert {
+  margin: 1rem 0;
+  padding: 0.6rem 1rem;
+  border-inline-start: 4px solid var(--alert-fg);
+  border-radius: 0 6px 6px 0;
+  background: var(--alert-bg);
+  color: inherit;
+}
+blockquote.alert > :first-child { margin-top: 0; }
+blockquote.alert > :last-child { margin-bottom: 0; }
+blockquote.alert > p.alert-title { color: var(--alert-fg); font-weight: 700; margin-bottom: 0.25em; }
+
+.alert-note { --alert-fg: #1d4ed8; --alert-bg: #eff5ff; }
+.alert-tip { --alert-fg: #15803d; --alert-bg: #ecfdf3; }
+.alert-important { --alert-fg: #6d28d9; --alert-bg: #f5f0ff; }
+.alert-warning { --alert-fg: #92400e; --alert-bg: #fff8e6; }
+.alert-caution { --alert-fg: #b91c1c; --alert-bg: #fef0f0; }
+
+:root[data-theme="dark"] .alert-note { --alert-fg: #73b0ff; --alert-bg: #172235; }
+:root[data-theme="dark"] .alert-tip { --alert-fg: #4ade80; --alert-bg: #142a20; }
+:root[data-theme="dark"] .alert-important { --alert-fg: #c4b5fd; --alert-bg: #221c36; }
+:root[data-theme="dark"] .alert-warning { --alert-fg: #fbbf24; --alert-bg: #2c2413; }
+:root[data-theme="dark"] .alert-caution { --alert-fg: #f87171; --alert-bg: #311b1d; }
+
+/* 分享頁沒有 data-theme，跟隨系統 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .alert-note { --alert-fg: #73b0ff; --alert-bg: #172235; }
+  :root:not([data-theme="light"]) .alert-tip { --alert-fg: #4ade80; --alert-bg: #142a20; }
+  :root:not([data-theme="light"]) .alert-important { --alert-fg: #c4b5fd; --alert-bg: #221c36; }
+  :root:not([data-theme="light"]) .alert-warning { --alert-fg: #fbbf24; --alert-bg: #2c2413; }
+  :root:not([data-theme="light"]) .alert-caution { --alert-fg: #f87171; --alert-bg: #311b1d; }
+}

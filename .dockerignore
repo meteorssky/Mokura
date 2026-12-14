@@ -1,0 +1,14 @@
+# 只送建置需要的原始碼
+target
+reference
+docs
+data
+.git
+.env
+web/node_modules
+web/dist
+web/.e2e
+web/test-results
+**/mutants.out*
+deploy/config
+deploy/db-password

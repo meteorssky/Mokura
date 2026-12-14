@@ -1,0 +1,19 @@
+#!/bin/sh
+# 在主機上以服務帳號執行 mokura-server 的管理指令。用 root 或 sudo 執行：
+#   sudo mokura-admin user set-password
+#   sudo mokura-admin token create daily --kind user --scope write
+# 資料庫密碼若放在 /etc/mokura/.env 的 PGPASSWORD（systemd 單元用同一個檔案），在這裡帶入。
+set -eu
+env_file=/etc/mokura/.env
+if [ -r "$env_file" ]; then
+    value=$(sed -n 's/^PGPASSWORD=//p' "$env_file" | tail -n 1 | tr -d '\r')
+    case $value in
+        \"*\") value=${value#\"}; value=${value%\"} ;;
+        \'*\') value=${value#\'}; value=${value%\'} ;;
+    esac
+    if [ -n "$value" ]; then
+        export PGPASSWORD="$value"
+    fi
+fi
+cd /
+exec runuser -u mokura -- /usr/local/bin/mokura-server --config /etc/mokura/mokura.toml "$@"
