@@ -266,7 +266,7 @@
    },
    "put": {
     "summary": "更新；必須帶 base_hash",
-    "description": "受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。",
+    "description": "受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。content 取代整個檔案（含 front matter）；agent key 更新時，原有的 source、agent、created 若未帶上會保留。on_conflict 只在 base_hash 不符時生效：兩種值都回 409 且不改原檔，copy 另把送來的內容存成衝突副本。",
     "responses": {
      "200": {
       "description": "OK",

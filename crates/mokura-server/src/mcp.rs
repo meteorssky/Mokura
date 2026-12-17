@@ -185,7 +185,7 @@ fn tools_for(scope: Scope) -> Vec<Tool> {
         ));
         tools.push(tool(
             "update_note",
-            "修改既有筆記，必須帶 read_note 回傳的 base_hash。",
+            "修改既有筆記，必須帶 read_note 回傳的 base_hash。content 會取代整個檔案（含 front matter）；source、agent、created 未帶上時會保留，tags 等其他欄位要自己帶回。",
             json!({
                 "path": string("要修改的筆記路徑"),
                 "base_hash": string("read_note 回傳的 hash"),

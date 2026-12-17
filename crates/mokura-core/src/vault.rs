@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::char::is_combining_mark;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -49,7 +50,26 @@ pub fn is_note(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
-/// 依筆記命名規則檢查，回傳 NFC 正規化後的名稱。
+/// 先正規化為 NFC，再依位元組上限截短；不切開字元，也不把附加符號和前面的字拆開。
+pub fn truncate_name(name: &str, max_bytes: usize) -> String {
+    let name: String = name.nfc().collect();
+    if name.len() <= max_bytes {
+        return name;
+    }
+    let mut end = max_bytes;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    while name[end..].chars().next().is_some_and(is_combining_mark) {
+        end -= name[..end].chars().next_back().map_or(0, char::len_utf8);
+        if end == 0 {
+            break;
+        }
+    }
+    name[..end].to_owned()
+}
+
+/// 依筆記庫的命名規則檢查，回傳 NFC 正規化後的名稱。
 pub fn validate_name(name: &str) -> Result<String, VaultError> {
     use VaultError::InvalidName;
     let name: String = name.nfc().collect();

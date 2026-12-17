@@ -158,7 +158,8 @@ Compose 只啟動服務（資料庫用既有的 PostgreSQL 或內嵌 SQLite，�
 
 ```sh
 cd deploy
-MOKURA_BIND=<區網位址> docker compose up -d --build
+export MOKURA_BIND=<區網位址>   # 之後的 docker compose 指令都需要這個變數
+docker compose up -d --build
 docker compose exec mokura mokura-server -c /etc/mokura/mokura.toml token create daily --kind user --scope write
 ```
 

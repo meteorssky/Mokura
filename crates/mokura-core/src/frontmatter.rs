@@ -348,6 +348,51 @@ pub fn ensure_agent_fields(content: &str, agent: &str, created: &str) -> String 
     )
 }
 
+/// agent 整篇更新時沿用舊筆記的來源欄位（`source`、`agent`、`created`，DL-117）。
+/// 新內容已有的欄位不動；舊筆記沒有的不添加；其他欄位以新內容為準。
+pub fn keep_agent_fields(old: &str, new: &str) -> String {
+    const KEYS: [&str; 3] = ["source", "agent", "created"];
+    let skip = |text: &str| usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
+    let old = &old[skip(old)..];
+    let Some((from, to)) = find_block(old) else {
+        return new.to_owned();
+    };
+    if inspect_agent_keys(&old[from..to]).is_none() {
+        return new.to_owned();
+    }
+    let start = skip(new);
+    let block = find_block(&new[start..]).and_then(|(from, to)| {
+        inspect_agent_keys(&new[start + from..start + to]).map(|has| (has, start + to))
+    });
+    let has = block.map_or((false, false, false), |(has, _)| has);
+    let nl = if new.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut insert = String::new();
+    for (key, present) in KEYS.iter().zip([has.0, has.1, has.2]) {
+        let line = old[from..to].lines().find(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.trim_end().eq_ignore_ascii_case(key) && !value.trim().is_empty()
+            })
+        });
+        if let (false, Some(line)) = (present, line) {
+            insert.push_str(line);
+            insert.push_str(nl);
+        }
+    }
+    if insert.is_empty() {
+        return new.to_owned();
+    }
+    if let Some((_, at)) = block {
+        return format!("{}{}{}", &new[..at], insert, &new[at..]);
+    }
+    let rest = &new[start..];
+    let sep = if rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n") {
+        ""
+    } else {
+        nl
+    };
+    format!("{}---{nl}{insert}---{nl}{sep}{rest}", &new[..start])
+}
+
 fn find_block(source: &str) -> Option<(usize, usize)> {
     let mut lines = source.split_inclusive('\n');
     let first = lines.next().filter(|line| line.trim_end() == "---")?;
@@ -473,6 +518,29 @@ mod tests {
             ..stamp
         };
         assert!(agent_note(&empty, &[], "").is_err());
+    }
+
+    #[test]
+    fn dl117_keep_agent_fields_on_update() {
+        let old = "---\nsource: \"agent\"\nagent: \"bot\"\ncreated: \"2026-01-01T00:00:00Z\"\ntags: [a]\n---\n\n舊\n";
+        // 只送內文：三個來源欄位補回，tags 依新內容（移除）
+        assert_eq!(
+            keep_agent_fields(old, "# 新\n"),
+            "---\nsource: \"agent\"\nagent: \"bot\"\ncreated: \"2026-01-01T00:00:00Z\"\n---\n\n# 新\n"
+        );
+        // 原樣帶回：一個位元組都不動
+        assert_eq!(keep_agent_fields(old, old), old);
+        // 新內容有 front matter：只補缺的，已有的不覆蓋
+        assert_eq!(
+            keep_agent_fields(old, "---\r\nagent: \"x\"\r\n---\r\n新\r\n"),
+            "---\r\nagent: \"x\"\r\nsource: \"agent\"\r\ncreated: \"2026-01-01T00:00:00Z\"\r\n---\r\n新\r\n"
+        );
+        // 使用者自己的筆記沒有這些欄位：不添加
+        assert_eq!(
+            keep_agent_fields("---\ntags: [a]\n---\n舊\n", "新\n"),
+            "新\n"
+        );
+        assert_eq!(keep_agent_fields("舊\n", "新\n"), "新\n");
     }
 
     #[test]

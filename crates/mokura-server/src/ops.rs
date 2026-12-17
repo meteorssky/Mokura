@@ -889,21 +889,45 @@ impl Ops<'_> {
                 format!("筆記超過 {limit} 位元組"),
             ));
         }
+        // agent 整篇更新時沿用舊筆記的來源欄位（DL-117）
+        let kept;
+        let mut body = content;
+        if self.who.kind == crate::state::Kind::Agent
+            && let Some(old) = self.app.store.read(&path)?
+            && content_hash(&old) == base_hash
+            && let Ok(old) = std::str::from_utf8(&old)
+        {
+            kept = frontmatter::keep_agent_fields(old, content);
+            body = kept.as_str();
+            if body.len() > limit {
+                return Err(Error::new(
+                    Code::TooLarge,
+                    format!("筆記超過 {limit} 位元組"),
+                ));
+            }
+        }
         self.limit_agent_write(dry_run)?;
         let source = self.who.source();
-        let result = self.saved(self.app.store.update(
-            &path,
-            base_hash,
-            content.as_bytes(),
-            &source,
-            dry_run,
-        ));
+        let result =
+            self.saved(
+                self.app
+                    .store
+                    .update(&path, base_hash, body.as_bytes(), &source, dry_run),
+            );
         match result {
             Err(mut error) if error.code == Code::Conflict && save_copy && !dry_run => {
+                // 副本是 agent 新增的檔案，要帶來源欄位（寫入安全規則 4）
+                let stamped;
+                let mut copied = content;
+                if self.who.kind == crate::state::Kind::Agent {
+                    stamped =
+                        frontmatter::ensure_agent_fields(content, &self.who.label, &rfc3339());
+                    copied = stamped.as_str();
+                }
                 let copy = self
                     .app
                     .store
-                    .conflict_copy(&path, content.as_bytes(), &source)?;
+                    .conflict_copy(&path, copied.as_bytes(), &source)?;
                 error.message = format!("版本不符；你的內容另存為 {}", copy.path);
                 Err(error)
             }
@@ -1996,6 +2020,9 @@ pub fn rfc3339() -> String {
         .to_string()
 }
 
+/// 主檔名的位元組上限（DL-118）：留空間給副檔名、序號與衝突副本後綴
+const STEM_BYTES: usize = 200;
+
 /// 把標題變成合法的檔名
 pub fn file_stem(title: &str) -> String {
     let cleaned: String = title
@@ -2007,8 +2034,8 @@ pub fn file_stem(title: &str) -> String {
                 c
             }
         })
-        .take(80)
         .collect();
+    let cleaned = mokura_core::vault::truncate_name(&cleaned, STEM_BYTES);
     let cleaned = cleaned.trim_matches([' ', '.']);
     match mokura_core::vault::validate_name(cleaned) {
         Ok(name) => name,
@@ -2026,6 +2053,13 @@ mod tests {
         assert_eq!(file_stem("../.."), "-");
         assert_eq!(file_stem("   "), "未命名");
         assert_eq!(file_stem("CON"), "未命名");
+        // DL-118：146 位元組不截；超過 200 位元組切在字元邊界，不拆開附加符號
+        let long = format!("2026-12-17 {}", "記".repeat(45));
+        assert_eq!(long.len(), 146);
+        assert_eq!(file_stem(&long), long);
+        assert_eq!(file_stem(&"長".repeat(500)), "長".repeat(66));
+        let marked = format!("{}q\u{301}", "a".repeat(198));
+        assert_eq!(file_stem(&marked), "a".repeat(198));
         for title in ["x", "..hidden", "尾巴. ", &"長".repeat(500)] {
             let path = format!("{INBOX}/{}.md", file_stem(title));
             assert!(NotePath::parse(&path).is_ok(), "{title}");

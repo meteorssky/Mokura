@@ -525,6 +525,58 @@ fn dl093_agent_frontmatter_and_sources() {
     assert!(log.contains("api:cli-user"), "{log}");
 }
 
+/// DL-117：agent 整篇更新保留來源欄位；`on_conflict` 只在版本不符時生效，agent 的衝突副本帶來源欄位。
+#[test]
+fn dl117_agent_update_keeps_provenance_and_conflict_copy() {
+    let (_dir, server) = start("");
+    let agent = server.client(&server.token("claude", Kind::Agent, Scope::Write));
+    let old_hash = agent.create("a.md", "# 原文\n");
+    let disk = |path: &str| std::fs::read_to_string(server.vault().join(path)).unwrap();
+    let created = mokura_core::frontmatter::parse(&disk("a.md")).0.created;
+
+    // REST 與 MCP 只送內文
+    let reply = agent
+        .put(
+            "/api/v1/notes/a.md",
+            json!({"content": "# 改一\n", "base_hash": old_hash}),
+        )
+        .expect(200);
+    let hash = reply["hash"].as_str().unwrap().to_owned();
+    let (is_err, txt) = agent.tool(
+        "update_note",
+        json!({"path": "a.md", "base_hash": hash, "content": "# 改二\n"}),
+    );
+    assert!(!is_err, "{txt:?}");
+    let (matter, _) = mokura_core::frontmatter::parse(&disk("a.md"));
+    assert_eq!(matter.source.as_deref(), Some("agent"));
+    assert_eq!(matter.agent.as_deref(), Some("claude"));
+    assert_eq!(matter.created, created);
+    assert!(disk("a.md").ends_with("# 改二\n"));
+
+    // 版本不符：reject 只回 409；copy 另存副本；原檔都不動
+    let before = disk("a.md");
+    for mode in ["reject", "copy"] {
+        let reply = agent
+            .put(
+                "/api/v1/notes/a.md",
+                json!({"content": "# 晚到\n", "base_hash": old_hash, "on_conflict": mode}),
+            )
+            .expect(409);
+        assert_eq!(reply["error"]["code"], "conflict");
+        assert_eq!(disk("a.md"), before);
+    }
+    let copies: Vec<String> = std::fs::read_dir(server.vault())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("衝突"))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let (matter, _) = mokura_core::frontmatter::parse(&disk(&copies[0]));
+    assert_eq!(matter.source.as_deref(), Some("agent"));
+    assert_eq!(matter.agent.as_deref(), Some("claude"));
+    assert!(matter.conflict_of.is_some());
+}
+
 /// F17、DL-093：token 管理只有 Web 登入會話可以，所有 key（含 device）一律回 403；
 /// 不再接受 collections 與 inbox／admin。
 #[test]

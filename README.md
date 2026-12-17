@@ -10,6 +10,17 @@
 
 Mokura 的原則很單純：所有筆記永遠是目錄底下的普通 `.md` 檔，圖片存在 `attachments/`，不綁定專有格式或資料庫。即使哪天不用 Mokura 了，筆記庫還是能直接打開或交給任何工具接手。
 
+## 目前狀態：早期預覽版
+
+適合想自己架設服務、只在內網使用，並願意自行建置的使用者。使用前請留意：
+
+- **沒有預先建置的下載檔**：需要自行用 Rust 與 Node.js 建置。
+- **只適合內網**：不要把服務直接開放到網際網路。
+- **資料庫建議先用 SQLite**：原生 PostgreSQL 尚未驗證。PostgreSQL 的 `tls = "require"` 只加密、不驗證伺服器憑證，請盡量使用 `verify-full`。
+- **桌面版尚未完成實機驗收**：中文輸入法等項目仍待驗證，介面也落後 Web 版。
+- **尚有待改善的安全項目**：預覽內容過濾與沙箱隔離、桌面版更新簽章驗證、Web 登入期限。
+- **請保留備份**：正式使用前，先備份筆記資料夾與資料目錄。
+
 ## 架構概觀
 
 ```mermaid
@@ -146,7 +157,8 @@ tls = "verify-full"
 
 ```sh
 cd deploy
-MOKURA_BIND=<your-bind-ip> docker compose up -d --build
+export MOKURA_BIND=<your-bind-ip>   # 之後的 docker compose 指令都需要這個變數
+docker compose up -d --build
 docker compose exec mokura mokura-server -c /etc/mokura/mokura.toml user set-password
 ```
 

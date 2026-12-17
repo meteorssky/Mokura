@@ -8,7 +8,8 @@
 #   - 使用 SQLite 時：    設 [database] backend = "sqlite" 或環境變數 MOKURA_DB_BACKEND=sqlite
 #                        （資料存於 mokura-data 卷的 /data；若不需 PostgreSQL 密碼，可移除 secrets 掛載或留空白 db-password 檔）。
 #   可用 `docker compose exec mokura mokura-server -c /etc/mokura/mokura.toml config show` 確認生效值與來源。
-#   MOKURA_BIND=<區網位址> docker compose up -d --build
+#   export MOKURA_BIND=<區網位址>   # 之後的 docker compose 指令都需要這個變數
+#   docker compose up -d --build
 services:
   mokura:
     build:
