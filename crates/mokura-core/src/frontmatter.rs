@@ -301,6 +301,86 @@ pub fn agent_note_tagged(
     Ok(out)
 }
 
+/// 確保 agent 新增的筆記帶 `source: agent`、`agent`、`created`（沒有就補；已有的欄位不覆蓋）。
+/// 既有的合法 front matter 原文保留，只補缺的欄位。
+pub fn ensure_agent_fields(content: &str, agent: &str, created: &str) -> String {
+    let start = if content.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let nl = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if let Some((yaml_start, close_offset)) = find_block(&content[start..]) {
+        let yaml = &content[start + yaml_start..start + close_offset];
+        if let Some((has_source, has_agent, has_created)) = inspect_agent_keys(yaml) {
+            let mut insert = String::new();
+            if !has_source {
+                insert.push_str(&format!("source: \"agent\"{nl}"));
+            }
+            if !has_agent {
+                insert.push_str(&format!("agent: {}{nl}", quote(agent)));
+            }
+            if !has_created {
+                insert.push_str(&format!("created: {}{nl}", quote(created)));
+            }
+            if insert.is_empty() {
+                return content.to_owned();
+            }
+            let at = start + close_offset;
+            return format!("{}{}{}", &content[..at], insert, &content[at..]);
+        }
+    }
+    let rest = &content[start..];
+    let sep = if rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n") {
+        ""
+    } else {
+        nl
+    };
+    format!(
+        "{}---{nl}source: \"agent\"{nl}agent: {}{nl}created: {}{nl}---{nl}{sep}{rest}",
+        &content[..start],
+        quote(agent),
+        quote(created)
+    )
+}
+
+fn find_block(source: &str) -> Option<(usize, usize)> {
+    let mut lines = source.split_inclusive('\n');
+    let first = lines.next().filter(|line| line.trim_end() == "---")?;
+    let yaml_start = first.len();
+    let mut offset = yaml_start;
+    for line in lines {
+        let trimmed = line.trim_end();
+        if trimmed == "---" || trimmed == "..." {
+            return Some((yaml_start, offset));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn inspect_agent_keys(yaml: &str) -> Option<(bool, bool, bool)> {
+    if preflight(yaml).is_err() {
+        return None;
+    }
+    let documents = YamlLoader::load_from_str(yaml).ok()?;
+    let map = match documents.first() {
+        None | Some(Yaml::Null | Yaml::BadValue) => return Some((false, false, false)),
+        Some(Yaml::Hash(map)) => map,
+        Some(_) => return None,
+    };
+    let has = |target: &str| {
+        map.keys()
+            .filter_map(|k| k.as_str())
+            .any(|k| k.eq_ignore_ascii_case(target))
+    };
+    Some((has("source"), has("agent"), has("created")))
+}
+
 /// YAML 雙引號字串，避免換行或 `---` 注入其他欄位
 pub fn quote(value: &str) -> String {
     let mut out = String::from("\"");
@@ -393,6 +473,48 @@ mod tests {
             ..stamp
         };
         assert!(agent_note(&empty, &[], "").is_err());
+    }
+
+    #[test]
+    fn cor11_ensure_agent_fields_preserves_existing_and_fills_missing() {
+        let created = "2026-12-15T00:00:00Z";
+        // 無 front matter：補完整區塊
+        let plain = ensure_agent_fields("# 標題\n內文\n", "bot", created);
+        let (matter, body) = parse(&plain);
+        assert_eq!(matter.source.as_deref(), Some("agent"));
+        assert_eq!(matter.agent.as_deref(), Some("bot"));
+        assert_eq!(matter.created.as_deref(), Some(created));
+        assert_eq!(&plain[body..], "\n# 標題\n內文\n");
+
+        // 已有部分 front matter（含 private: true 與自訂 source）：不覆蓋既有欄位，只補缺的
+        let partial = "---\ntitle: \"私密\"\nsource: \"custom\"\nprivate: true\n---\n內容\n";
+        let stamped = ensure_agent_fields(partial, "bot", created);
+        let (matter, body) = parse(&stamped);
+        assert_eq!(matter.title.as_deref(), Some("私密"));
+        assert_eq!(matter.source.as_deref(), Some("custom"));
+        assert_eq!(matter.agent.as_deref(), Some("bot"));
+        assert_eq!(matter.created.as_deref(), Some(created));
+        assert!(matter.private);
+        assert_eq!(&stamped[body..], "內容\n");
+
+        // 三個欄位都已有：原封不動
+        let complete = "---\nsource: manual\nagent: alice\ncreated: 2026-01-01\n---\nHi\n";
+        assert_eq!(ensure_agent_fields(complete, "bot", created), complete);
+
+        // 壞掉的 front matter：前置新的合法 front matter，原文退回內文
+        let broken = "---\ntags: [1\n---\n內文\n";
+        let fixed = ensure_agent_fields(broken, "bot", created);
+        let (matter, _) = parse(&fixed);
+        assert!(matter.error.is_none());
+        assert_eq!(matter.source.as_deref(), Some("agent"));
+        assert_eq!(matter.agent.as_deref(), Some("bot"));
+        assert_eq!(matter.created.as_deref(), Some(created));
+
+        // 保留 BOM 與 CRLF
+        let bom_crlf = "\u{feff}---\r\ntitle: 測\r\n---\r\n內文\r\n";
+        let out = ensure_agent_fields(bom_crlf, "bot", created);
+        assert!(out.starts_with("\u{feff}---\r\n"));
+        assert!(out.contains("source: \"agent\"\r\n"));
     }
 
     proptest! {

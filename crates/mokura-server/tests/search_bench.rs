@@ -82,6 +82,9 @@ const QUERIES: &[&str] = &[
 #[test]
 #[ignore = "量測：約需 5 分鐘並寫入數百萬列"]
 fn dbm17_ten_thousand_notes() {
+    if testing::skip_unless_postgres("dbm17_ten_thousand_notes") {
+        return;
+    }
     let dir = TempDir::new();
     let vault = dir.0.join("vault");
     let notes = corpus(10_000);
@@ -93,7 +96,8 @@ fn dbm17_ten_thousand_notes() {
     let bytes: usize = notes.iter().map(|(_, content)| content.len()).sum();
 
     let settings = testing::for_directory(&dir.0);
-    let mut pg = SearchIndex::open(&settings).unwrap();
+    let mut pg =
+        SearchIndex::open(&mokura_server::db::Database::Postgres(settings.clone())).unwrap();
     let started = Instant::now();
     assert_eq!(pg.sync(&vault).unwrap(), notes.len());
     let rebuild = started.elapsed();

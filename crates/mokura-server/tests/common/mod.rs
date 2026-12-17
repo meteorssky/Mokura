@@ -57,7 +57,7 @@ impl Drop for TempDir {
 pub fn config(dir: &Path, extra: &str) -> Config {
     let data = dir.join("data").to_string_lossy().replace('\\', "/");
     let mut config = Config::parse(&format!("data_dir = \"{data}\"\n{extra}")).unwrap();
-    config.database = Some(testing::for_directory(dir).into());
+    config.database = Some(testing::database(dir));
     config
 }
 
@@ -94,17 +94,12 @@ impl Server {
     }
 
     pub fn token(&self, label: &str, kind: Kind, scope: Scope) -> String {
-        self.token_for(label, kind, scope, &[])
-    }
-
-    pub fn token_for(&self, label: &str, kind: Kind, scope: Scope, collections: &[&str]) -> String {
         lock(&self.app.state)
             .issue(&NewToken {
                 label: label.into(),
                 kind,
                 scope,
                 days: None,
-                collections: collections.iter().map(|c| (*c).to_owned()).collect(),
             })
             .unwrap()
             .0

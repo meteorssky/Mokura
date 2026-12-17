@@ -25,6 +25,7 @@ export interface CommandItem {
   detail?: string;
   shortcut?: string;
   icon: IconName;
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -44,6 +45,7 @@ export interface PaletteEntry {
   snippet?: string;
   shortcut?: string;
   icon: IconName;
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -131,6 +133,7 @@ export function buildPaletteGroups(
       title: cmd.label,
       meta: cmd.detail ?? "指令",
       ...(cmd.shortcut ? { shortcut: cmd.shortcut } : {}),
+      ...(cmd.disabled ? { disabled: true } : {}),
       icon: cmd.icon,
       run: cmd.run,
     }));
@@ -182,9 +185,21 @@ export function openPalette(options: PaletteOptions) {
       "button",
       {
         type: "button",
-        className: index === selected ? "palette-item is-selected" : "palette-item",
-        attrs: { role: "option", "aria-selected": String(index === selected) },
+        disabled: Boolean(entry.disabled),
+        className: [
+          "palette-item",
+          index === selected ? "is-selected" : "",
+          entry.disabled ? "is-disabled" : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        attrs: {
+          role: "option",
+          "aria-selected": String(index === selected),
+          ...(entry.disabled ? { "aria-disabled": "true" } : {}),
+        },
         onclick: () => {
+          if (entry.disabled) return;
           close();
           entry.run();
         },
@@ -206,6 +221,10 @@ export function openPalette(options: PaletteOptions) {
     const groups = buildPaletteGroups(input.value, options, searchState.hits);
     entries = [...groups.pathNotes, ...groups.contentHits, ...groups.commands];
     if (selected >= entries.length) selected = Math.max(0, entries.length - 1);
+    if (entries[selected]?.disabled) {
+      const firstEnabled = entries.findIndex((entry) => !entry.disabled);
+      if (firstEnabled >= 0) selected = firstEnabled;
+    }
 
     const nodes: HTMLElement[] = [];
     let cursor = 0;
@@ -289,22 +308,29 @@ export function openPalette(options: PaletteOptions) {
 
   input.onkeydown = (event) => {
     if (isComposing(event)) return;
+    const stepSelection = (delta: 1 | -1) => {
+      if (!entries.length) return;
+      for (let i = 1; i <= entries.length; i++) {
+        const candidate = (selected + delta * i + entries.length) % entries.length;
+        if (!entries[candidate]?.disabled) {
+          selected = candidate;
+          renderList();
+          return;
+        }
+      }
+      selected = (selected + delta + entries.length) % entries.length;
+      renderList();
+    };
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (entries.length) {
-        selected = (selected + 1) % entries.length;
-        renderList();
-      }
+      stepSelection(1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (entries.length) {
-        selected = (selected - 1 + entries.length) % entries.length;
-        renderList();
-      }
+      stepSelection(-1);
     } else if (event.key === "Enter") {
       event.preventDefault();
       const target = entries[selected];
-      if (target) {
+      if (target && !target.disabled) {
         close();
         target.run();
       }

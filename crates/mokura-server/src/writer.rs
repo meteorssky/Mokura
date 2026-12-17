@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use mokura_core::hash::content_hash;
+use mokura_core::memo::{DailyFile, MAX_MEMO_BYTES, MemoTime, validate_content};
+use mokura_core::pins::{PINS_FILE, PinEntry, PinKind, PinsFile};
 use mokura_core::vault::VaultError;
 use mokura_core::{NotePath, frontmatter, markdown, replace_if, rewrite, write_atomic};
 use serde::Serialize;
@@ -296,7 +298,11 @@ impl Store {
         if !file.is_file() {
             return Ok(None);
         }
-        Ok(Some(fs::read(file)?))
+        match fs::read(file) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn require(&self, path: &NotePath) -> Result<(PathBuf, Vec<u8>)> {
@@ -472,6 +478,19 @@ impl Store {
         Ok(Self::written(&relative, content, commit, false))
     }
 
+    /// 建立資料夾並放入 `.gitkeep` 留下 Git 歷程（DL-100、W20）
+    pub fn create_folder(&self, path: &NotePath, source: &Source) -> Result<Written> {
+        let _guard = self.lock();
+        let dir = path.new_target(&self.vault, None)?;
+        let relative = self.relative(&dir);
+        self.capture(&relative)?;
+        let keep = dir.join(".gitkeep");
+        let (_, commit) = self
+            .put(&keep, None, b"", "mkdir", source)?
+            .ok_or_else(|| Error::new(Code::AlreadyExists, "剛剛被其他程式建立了"))?;
+        Ok(Self::written(&relative, b"", commit, false))
+    }
+
     pub fn update(
         &self,
         path: &NotePath,
@@ -579,6 +598,43 @@ impl Store {
         source: &Source,
         dry_run: bool,
     ) -> Result<Written> {
+        self.rename_inner(from, to, base_hash, update_links, None, source, dry_run)
+    }
+
+    /// 改名時不改寫也不回傳私密或排除資料夾內的筆記連結（DL-093、F22）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn rename_visible_with(
+        &self,
+        from: &NotePath,
+        to: &NotePath,
+        base_hash: Option<&str>,
+        update_links: bool,
+        excluded: &[String],
+        source: &Source,
+        dry_run: bool,
+    ) -> Result<Written> {
+        self.rename_inner(
+            from,
+            to,
+            base_hash,
+            update_links,
+            Some(excluded),
+            source,
+            dry_run,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rename_inner(
+        &self,
+        from: &NotePath,
+        to: &NotePath,
+        base_hash: Option<&str>,
+        update_links: bool,
+        exclude_private: Option<&[String]>,
+        source: &Source,
+        dry_run: bool,
+    ) -> Result<Written> {
         let _guard = self.lock();
         let old = from.find(&self.vault)?.ok_or_else(Error::not_found)?;
         let folder = old.is_dir();
@@ -613,11 +669,15 @@ impl Store {
                 )
             })
             .collect();
-        let rewrites = if update_links {
+        let mut rewrites = if update_links {
             rewrite::plan(&self.vault, &moves)?
         } else {
             Vec::new()
         };
+        if let Some(excluded) = exclude_private {
+            rewrites
+                .retain(|change| Self::visible_for_rewrite(&self.vault, &change.from, excluded));
+        }
         if dry_run {
             return Ok(Written {
                 links: rewrites.into_iter().map(|change| change.from).collect(),
@@ -629,11 +689,16 @@ impl Store {
             self.capture(&change.from)?;
         }
         // 記錄完外部修改後用最新內容重新規劃
-        let rewrites = if update_links {
+        let mut rewrites = if update_links {
             rewrite::plan(&self.vault, &moves)?
         } else {
             rewrites
         };
+        if let Some(excluded) = exclude_private {
+            rewrites
+                .retain(|change| Self::visible_for_rewrite(&self.vault, &change.from, excluded));
+        }
+        let pins_update = self.plan_pin_relocate(&old_relative, &new_relative, folder)?;
         if let Some(parent) = new.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -652,7 +717,14 @@ impl Store {
                 .map(|change| (change.to.clone(), change.content.clone().into_bytes()))
                 .collect()
         };
-        let linked = rewritten(&others);
+        let mut linked = rewritten(&others);
+        if let Some(bytes) = pins_update {
+            // 檔案已經搬移，釘選寫不進去不可讓整個改名失敗
+            match write_atomic(&self.vault.join(PINS_FILE), &bytes) {
+                Ok(()) => linked.push((PINS_FILE.to_owned(), bytes)),
+                Err(_) => tracing::warn!("pins.toml 寫入失敗，改名未更新釘選"),
+            }
+        }
         let linked: Vec<(&str, &[u8])> = linked
             .iter()
             .map(|(path, content)| (path.as_str(), content.as_slice()))
@@ -690,6 +762,17 @@ impl Store {
             links,
             ..Self::written(&new_relative, &content, commit, false)
         })
+    }
+
+    fn visible_for_rewrite(vault: &Path, relative: &str, excluded: &[String]) -> bool {
+        let Ok(path) = NotePath::parse(relative) else {
+            return false;
+        };
+        let Ok(text) = fs::read_to_string(vault.join(relative)) else {
+            return false;
+        };
+        let matter = frontmatter::parse(&text).0;
+        !mokura_core::collections::is_private(&path, &matter, excluded)
     }
 
     /// 刪除一個檔案（WRT-08）。內容留在歷程，可從「最近刪除」還原。
@@ -911,6 +994,325 @@ impl Store {
             return Err(Error::conflict(&fs::read(&file)?));
         };
         Ok(Self::written(&relative, &content, commit, false))
+    }
+
+    /// 新增一則短記錄至每日檔（F36、F34）。鎖內決定時間槽並先呼叫 `before_write` 記錄待定冪等鍵，再寫入磁碟與 Git。
+    pub fn append_memo(
+        &self,
+        path: &NotePath,
+        requested_time: MemoTime,
+        content: &str,
+        source: &Source,
+        allow_hidden: bool,
+        before_write: impl FnOnce(MemoTime) -> Result<()>,
+    ) -> Result<(Written, MemoTime, String)> {
+        if content.len() > MAX_MEMO_BYTES {
+            return Err(Error::new(
+                Code::TooLarge,
+                format!("短記錄超過 {MAX_MEMO_BYTES} 位元組上限"),
+            ));
+        }
+        validate_content(content)?;
+
+        let _guard = self.lock();
+        if self.read(path)?.is_some() {
+            let (file, _) = self.require(path)?;
+            let relative = self.relative(&file);
+            let existing = fs::read(&file)?;
+            let existing_text = std::str::from_utf8(&existing)
+                .map_err(|_| Error::invalid("檔案不是 UTF-8，無法寫入短記錄"))?;
+            if !allow_hidden && frontmatter::parse(existing_text).0.hidden_from_agents() {
+                return Err(Error::not_found());
+            }
+            self.capture(&relative)?;
+            let current = fs::read(&file)?;
+            let text_now = std::str::from_utf8(&current)
+                .map_err(|_| Error::invalid("檔案不是 UTF-8，無法寫入短記錄"))?;
+            if !allow_hidden && frontmatter::parse(text_now).0.hidden_from_agents() {
+                return Err(Error::not_found());
+            }
+            let mut daily = DailyFile::parse(text_now);
+            let assigned = daily.allocate_time(requested_time)?;
+            daily.append_block(assigned, content)?;
+            let new_text = daily.serialize();
+            self.check_note(path, new_text.as_bytes())?;
+            before_write(assigned)?;
+            let Some((relative, commit)) = self.put(
+                &file,
+                Some(&current),
+                new_text.as_bytes(),
+                "journal",
+                source,
+            )?
+            else {
+                return Err(Error::conflict(&fs::read(&file)?));
+            };
+            let block_content = daily
+                .blocks()
+                .last()
+                .map_or_else(|| content.to_owned(), |b| b.content());
+            return Ok((
+                Self::written(&relative, new_text.as_bytes(), commit, false),
+                assigned,
+                block_content,
+            ));
+        }
+
+        let file = path.new_target(&self.vault, None)?;
+        self.capture(&self.relative(&file))?;
+        let mut daily = DailyFile::new_daily();
+        let assigned = daily.allocate_time(requested_time)?;
+        daily.append_block(assigned, content)?;
+        let new_text = daily.serialize();
+        self.check_note(path, new_text.as_bytes())?;
+        before_write(assigned)?;
+        let (relative, commit) = self
+            .put(&file, None, new_text.as_bytes(), "journal", source)?
+            .ok_or_else(|| Error::new(Code::AlreadyExists, "剛剛被其他程式建立了"))?;
+        let block_content = daily
+            .blocks()
+            .last()
+            .map_or_else(|| content.to_owned(), |b| b.content());
+        Ok((
+            Self::written(&relative, new_text.as_bytes(), commit, false),
+            assigned,
+            block_content,
+        ))
+    }
+
+    /// 修改每日檔內指定時間的短記錄區塊（必須帶整檔 `base_hash`）
+    pub fn update_memo(
+        &self,
+        path: &NotePath,
+        time: MemoTime,
+        base_hash: &str,
+        content: &str,
+        source: &Source,
+    ) -> Result<(Written, String)> {
+        if content.len() > MAX_MEMO_BYTES {
+            return Err(Error::new(
+                Code::TooLarge,
+                format!("短記錄超過 {MAX_MEMO_BYTES} 位元組上限"),
+            ));
+        }
+        validate_content(content)?;
+
+        let _guard = self.lock();
+        let (file, current) = self.require(path)?;
+        let relative = self.relative(&file);
+        if content_hash(&current) != base_hash {
+            return Err(Error::conflict(&current));
+        }
+        let text_now = std::str::from_utf8(&current)
+            .map_err(|_| Error::invalid("檔案不是 UTF-8，無法修改短記錄"))?;
+        let mut daily = DailyFile::parse(text_now);
+        daily.update_block(time, content)?;
+        let block_content = daily.block(time)?.content();
+        let new_text = daily.serialize();
+        self.check_note(path, new_text.as_bytes())?;
+        if new_text.as_bytes() == current {
+            return Ok((
+                Written {
+                    changed: false,
+                    ..Self::written(&relative, &current, None, false)
+                },
+                block_content,
+            ));
+        }
+        self.capture(&relative)?;
+        let now = fs::read(&file)?;
+        if content_hash(&now) != base_hash {
+            return Err(Error::conflict(&now));
+        }
+        let Some((relative, commit)) =
+            self.put(&file, Some(&now), new_text.as_bytes(), "journal", source)?
+        else {
+            return Err(Error::conflict(&fs::read(&file)?));
+        };
+        Ok((
+            Self::written(&relative, new_text.as_bytes(), commit, false),
+            block_content,
+        ))
+    }
+
+    /// 刪除每日檔內指定時間的短記錄區塊（必須帶整檔 `base_hash`；刪到無區塊時保留檔案）
+    pub fn delete_memo(
+        &self,
+        path: &NotePath,
+        time: MemoTime,
+        base_hash: &str,
+        source: &Source,
+    ) -> Result<Written> {
+        let _guard = self.lock();
+        let (file, current) = self.require(path)?;
+        let relative = self.relative(&file);
+        if content_hash(&current) != base_hash {
+            return Err(Error::conflict(&current));
+        }
+        let text_now = std::str::from_utf8(&current)
+            .map_err(|_| Error::invalid("檔案不是 UTF-8，無法刪除短記錄"))?;
+        let mut daily = DailyFile::parse(text_now);
+        daily.delete_block(time)?;
+        let new_text = daily.serialize();
+        self.check_note(path, new_text.as_bytes())?;
+        self.capture(&relative)?;
+        let now = fs::read(&file)?;
+        if content_hash(&now) != base_hash {
+            return Err(Error::conflict(&now));
+        }
+        let Some((relative, commit)) =
+            self.put(&file, Some(&now), new_text.as_bytes(), "journal", source)?
+        else {
+            return Err(Error::conflict(&fs::read(&file)?));
+        };
+        Ok(Self::written(&relative, new_text.as_bytes(), commit, false))
+    }
+
+    fn pins_file_path(&self) -> Result<PathBuf> {
+        let dir = self.vault.join(".mokura");
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(Error::new(Code::Unprocessable, ".mokura 不可為符號連結"));
+            }
+            Ok(meta) if !meta.is_dir() => {
+                return Err(Error::new(Code::Unprocessable, ".mokura 必須是資料夾"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let file = self.vault.join(PINS_FILE);
+        match fs::symlink_metadata(&file) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(Error::new(
+                    Code::Unprocessable,
+                    ".mokura/pins.toml 不可為符號連結",
+                ));
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err(Error::new(
+                    Code::Unprocessable,
+                    ".mokura/pins.toml 必須是檔案",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(file)
+    }
+
+    fn read_pins_file(&self) -> Result<Option<(PathBuf, Vec<u8>, PinsFile)>> {
+        let file = self.pins_file_path()?;
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| Error::new(Code::Unprocessable, ".mokura/pins.toml 不是有效的 UTF-8"))?;
+        let parsed = PinsFile::parse(text).map_err(|error| {
+            tracing::warn!("pins.toml 格式錯誤");
+            tracing::debug!("pins.toml：{error}");
+            Error::new(
+                Code::Unprocessable,
+                ".mokura/pins.toml 格式錯誤，已保留原檔",
+            )
+        })?;
+        Ok(Some((file, bytes, parsed)))
+    }
+
+    fn plan_pin_relocate(&self, from: &str, to: &str, is_folder: bool) -> Result<Option<Vec<u8>>> {
+        let Ok(file) = self.pins_file_path() else {
+            return Ok(None);
+        };
+        if !file.exists() {
+            return Ok(None);
+        }
+        // 外部修改還沒進歷程就不能覆寫（N1）：保存失敗時不動釘選
+        if self.capture(PINS_FILE).is_err() {
+            tracing::warn!("pins.toml 無法先保存到歷程，改名未更新釘選");
+            return Ok(None);
+        }
+        match self.read_pins_file() {
+            Ok(Some((_, _, mut pins))) => {
+                if !pins.relocate(from, to, is_folder) {
+                    return Ok(None);
+                }
+                match pins.to_toml() {
+                    Ok(text) => Ok(Some(text.into_bytes())),
+                    Err(_) => Ok(None),
+                }
+            }
+            Ok(None) => Ok(None),
+            Err(_) => {
+                tracing::warn!("pins.toml 格式錯誤，改名未更新釘選");
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn read_pins(&self) -> Result<PinsFile> {
+        let _guard = self.lock();
+        Ok(self
+            .read_pins_file()?
+            .map_or_else(PinsFile::default, |(_, _, pins)| pins))
+    }
+
+    pub fn add_pin(
+        &self,
+        path: &NotePath,
+        kind: PinKind,
+        pinned_at: i64,
+        source: &Source,
+    ) -> Result<(PinEntry, bool, Option<String>)> {
+        let _guard = self.lock();
+        let file = self.pins_file_path()?;
+        if file.exists() {
+            self.capture(PINS_FILE)?;
+        }
+        let (expected, mut pins) = match self.read_pins_file()? {
+            Some((_, bytes, pins)) => (Some(bytes), pins),
+            None => (None, PinsFile::default()),
+        };
+        let (entry, changed) = pins
+            .add(path.as_str().to_owned(), kind, pinned_at)
+            .map_err(Error::invalid)?;
+        if !changed {
+            return Ok((entry, false, None));
+        }
+        let next = pins.to_toml().map_err(Error::internal)?;
+        let Some((_, commit)) =
+            self.put(&file, expected.as_deref(), next.as_bytes(), "pin", source)?
+        else {
+            return Err(Error::conflict(&fs::read(&file)?));
+        };
+        Ok((entry, true, commit))
+    }
+
+    pub fn remove_pin(
+        &self,
+        path: &NotePath,
+        kind: PinKind,
+        source: &Source,
+    ) -> Result<Option<String>> {
+        let _guard = self.lock();
+        let file = self.pins_file_path()?;
+        if !file.exists() {
+            return Err(Error::not_found());
+        }
+        self.capture(PINS_FILE)?;
+        let (_, current, mut pins) = self.read_pins_file()?.ok_or_else(Error::not_found)?;
+        if !pins.remove(path.as_str(), kind) {
+            return Err(Error::not_found());
+        }
+        let next = pins.to_toml().map_err(Error::internal)?;
+        let Some((_, commit)) =
+            self.put(&file, Some(&current), next.as_bytes(), "unpin", source)?
+        else {
+            return Err(Error::conflict(&fs::read(&file)?));
+        };
+        Ok(commit)
     }
 }
 

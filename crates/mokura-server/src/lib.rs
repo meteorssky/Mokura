@@ -6,6 +6,7 @@ pub mod authlog;
 pub mod backup;
 pub mod config;
 pub mod db;
+pub mod docs;
 pub mod error;
 pub mod git;
 pub mod hackmd;
@@ -15,6 +16,7 @@ pub mod ops;
 pub mod projects;
 pub mod search;
 pub mod state;
+pub mod verify;
 pub mod web;
 pub mod writer;
 

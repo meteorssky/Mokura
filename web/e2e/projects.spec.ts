@@ -3,6 +3,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { expandFolder } from "./tree";
 
 const vault = join(dirname(fileURLToPath(import.meta.url)), "..", ".e2e", "data", "vault");
 const settings = join(vault, ".mokura", "collections.toml");
@@ -41,16 +42,19 @@ test("W14：依群組與專案瀏覽", async ({ page }) => {
     await expect(note(page, "散落.md")).toBeVisible();
 
     // 開一篇，再切到別的專案：開啟中的筆記不受影響
+    await expandFolder(page, "日誌");
     await note(page, "日誌/今天.md").click();
     await expect(page.getByTestId("where")).toHaveText("日誌/今天.md");
 
     await select.selectOption("project:a");
+    await expandFolder(page, "專案甲");
     await expect(note(page, "專案甲/甲筆記.md")).toBeVisible();
     await expect(note(page, "專案乙/乙筆記.md")).toHaveCount(0);
     await expect(note(page, "散落.md")).toHaveCount(0);
     await expect(page.getByTestId("where")).toHaveText("日誌/今天.md");
 
     await select.selectOption("group:工作");
+    await expandFolder(page, "專案乙");
     await expect(note(page, "專案乙/乙筆記.md")).toBeVisible();
     await expect(note(page, "日誌/今天.md")).toHaveCount(0);
 

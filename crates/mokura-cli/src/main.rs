@@ -16,7 +16,12 @@ use serde_json::{Value, json};
 use client::{Client, Failure, encode};
 
 #[derive(Parser)]
-#[command(name = "mokura", version, about = "Mokura 命令列工具")]
+#[command(
+    name = "mokura",
+    version,
+    about = "Mokura 命令列工具",
+    after_help = "管理 token 請至 Web 設定頁（設定 → API token）或於服務端主機執行 mokura-server token。"
+)]
 struct Cli {
     /// 伺服器網址；預設讀設定檔（`mokura login` 寫入）
     #[arg(long, env = "MOKURA_URL", global = true)]
@@ -124,30 +129,8 @@ enum Command {
     },
     /// 列出找不到目標的連結
     CheckLinks,
-    /// 管理 token（需要 admin token）
-    #[command(subcommand)]
-    Token(Token),
     /// 服務端狀態
     Status,
-}
-
-#[derive(Subcommand)]
-enum Token {
-    Create {
-        label: String,
-        /// user、agent 或 device
-        #[arg(long)]
-        kind: String,
-        /// read、inbox 或 write
-        #[arg(long)]
-        scope: String,
-        #[arg(long)]
-        days: Option<u32>,
-    },
-    List,
-    Revoke {
-        which: String,
-    },
 }
 
 fn main() -> ExitCode {
@@ -413,48 +396,6 @@ fn run(cli: Cli) -> Result<(), Failure> {
                         }
                         eprintln!("找不到目標的連結：{count}");
                     });
-                    Ok(())
-                }
-                Command::Token(Token::Create {
-                    label,
-                    kind,
-                    scope,
-                    days,
-                }) => {
-                    let mut body = json!({"label": label, "kind": kind, "scope": scope});
-                    if let Some(days) = days {
-                        body["days"] = json!(days);
-                    }
-                    let value = client.post("/tokens", &body)?;
-                    out(&value, &|v| {
-                        eprintln!("token 只顯示這一次：");
-                        println!("{}", field(v, "token"));
-                    });
-                    Ok(())
-                }
-                Command::Token(Token::List) => {
-                    let value = client.get("/tokens")?;
-                    out(&value, &|v| {
-                        for token in items(v, "tokens") {
-                            let state = if token["revoked"].is_null() {
-                                ""
-                            } else {
-                                "（已撤銷）"
-                            };
-                            println!(
-                                "{}\t{}\t{}\t{}{state}",
-                                field(token, "id"),
-                                field(token, "label"),
-                                field(token, "kind"),
-                                field(token, "scope")
-                            );
-                        }
-                    });
-                    Ok(())
-                }
-                Command::Token(Token::Revoke { which }) => {
-                    let value = client.delete(&format!("/tokens/{}", encode(&which)))?;
-                    out(&value, &|v| println!("已撤銷 {}", field(v, "revoked")));
                     Ok(())
                 }
                 Command::Status => {

@@ -34,7 +34,7 @@ fn setup() -> Env {
     ))
     .unwrap();
     let mut config = config;
-    config.database = Some(mokura_server::db::testing::for_directory(&dir).into());
+    config.database = Some(mokura_server::db::testing::database(&dir));
     let app = App::open(config).unwrap();
     lock(&app.state).set_password("correct horse").unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();

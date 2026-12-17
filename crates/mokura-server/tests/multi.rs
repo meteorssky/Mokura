@@ -151,7 +151,7 @@ fn t26_all_clients_at_once() {
         }));
     }
     // agent 不斷提出修改
-    let agent = server.client(&server.token("bot", Kind::Agent, Scope::Inbox));
+    let agent = server.client(&server.token("bot", Kind::Agent, Scope::Write));
     let proposals = {
         let saved = saved.clone();
         std::thread::spawn(move || {
@@ -164,11 +164,11 @@ fn t26_all_clients_at_once() {
                 }
                 let hash = read.json()["hash"].as_str().unwrap().to_owned();
                 let content = format!("agent 提案 {round}\n");
-                let reply = agent.post(
-                    "/api/v1/proposals",
-                    json!({"kind": "edit", "path": note, "base_hash": hash, "content": content, "reason": "r"}),
+                let (is_err, _) = agent.tool(
+                    "propose_edit",
+                    json!({"path": note, "base_hash": hash, "content": content, "reason": "r"}),
                 );
-                if reply.status == 201 {
+                if !is_err {
                     saved.lock().unwrap().insert(format!("proposal:{content}"));
                     made += 1;
                 }

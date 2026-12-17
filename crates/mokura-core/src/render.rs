@@ -446,7 +446,12 @@ pub fn to_html(source: &str, context: &Context<'_>) -> String {
 
 pub fn to_html_with_warning(source: &str, context: &Context<'_>) -> (String, Option<String>) {
     let (matter, body_start) = frontmatter::parse(source);
-    let body = &source[body_start..];
+    let html = body_to_html(&source[body_start..], context);
+    (html, matter.error)
+}
+
+/// 渲染已知不含 front matter 的 Markdown 本文（供短記錄單則預覽共用）
+pub fn body_to_html(body: &str, context: &Context<'_>) -> String {
     let converted = links::preview_markdown(body);
     // 每次渲染不同的隨機前綴，筆記內容無法事先寫出
     let token = format!("mk{:016x}-", RandomState::new().build_hasher().finish());
@@ -454,7 +459,7 @@ pub fn to_html_with_warning(source: &str, context: &Context<'_>) -> (String, Opt
     let mut out = String::with_capacity(converted.len() * 2);
     html::push_html(&mut out, ev.into_iter());
     let clean = sanitize(&out, context.files, heading_ids, &token);
-    (add_target_blank(&clean), matter.error)
+    add_target_blank(&clean)
 }
 
 #[cfg(test)]

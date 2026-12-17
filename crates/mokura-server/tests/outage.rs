@@ -72,7 +72,9 @@ impl Proxy {
 fn start() -> (TempDir, Proxy, Server) {
     let dir = TempDir::new();
     let mut config = config(&dir.0, "[git]\nwatch_seconds = 1\n");
-    let mut settings = config.database_settings().unwrap();
+    let mokura_server::db::Database::Postgres(mut settings) = config.database().unwrap() else {
+        unreachable!("只在 PostgreSQL 這一輪執行");
+    };
     let proxy = Proxy::start((settings.host.clone(), settings.port));
     settings.host = "127.0.0.1".into();
     settings.port = proxy.port;
@@ -91,6 +93,12 @@ fn eventually(mut done: impl FnMut() -> bool) {
 
 #[test]
 fn dbm19_writes_survive_an_outage_and_the_index_catches_up() {
+    // 用 TCP 代理模擬資料庫斷線；SQLite 沒有網路連線可斷
+    if mokura_server::db::testing::skip_unless_postgres(
+        "dbm19_writes_survive_an_outage_and_the_index_catches_up",
+    ) {
+        return;
+    }
     let (_dir, proxy, server) = start();
     let client = server.writer();
     let anonymous = server.client("");
@@ -145,6 +153,12 @@ fn dbm19_writes_survive_an_outage_and_the_index_catches_up() {
 
 #[test]
 fn dbm19_shares_stay_closed_until_revocation_succeeds() {
+    // 用 TCP 代理模擬資料庫斷線；SQLite 沒有網路連線可斷
+    if mokura_server::db::testing::skip_unless_postgres(
+        "dbm19_shares_stay_closed_until_revocation_succeeds",
+    ) {
+        return;
+    }
     let (_dir, proxy, server) = start();
     let client = server.writer();
     client.create("公開.md", "舊內容\n");
@@ -164,6 +178,12 @@ fn dbm19_shares_stay_closed_until_revocation_succeeds() {
 /// OPS-02：健康檢查回 200 時，狀態與索引兩條連線都要能用。
 #[test]
 fn dbm19_healthy_means_every_connection_works() {
+    // 用 TCP 代理模擬資料庫斷線；SQLite 沒有網路連線可斷
+    if mokura_server::db::testing::skip_unless_postgres(
+        "dbm19_healthy_means_every_connection_works",
+    ) {
+        return;
+    }
     let (_dir, proxy, server) = start();
     let client = server.writer();
     let anonymous = server.client("");

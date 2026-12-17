@@ -160,6 +160,9 @@ fn ignored(map: &serde_json::Map<String, Value>, used: &[&str]) -> Vec<String> {
 }
 
 fn create_note(ops: &Ops<'_>, map: &serde_json::Map<String, Value>) -> Result<Value> {
+    if !ops.who.can_write() {
+        return Err(Error::forbidden());
+    }
     let given = text(map, "title")?;
     let mut content = text(map, "content")?.unwrap_or_default();
     let limit = ops.app.config.limits.note_bytes;
@@ -192,7 +195,17 @@ fn create_note(ops: &Ops<'_>, map: &serde_json::Map<String, Value>) -> Result<Va
             Err(error) if error.code == Code::AlreadyExists => continue,
             Err(error) => return Err(error),
             Ok(written) => {
-                let mut value = single(&ops.read(&written.path)?);
+                let mut value = match ops.read(&written.path) {
+                    Ok(note) => single(&note),
+                    // 新增時自己標記 private: true：建立成功但之後該 key 看不到它
+                    Err(error) if error.code == Code::NotFound => {
+                        let mut v = fields(&written.path, &title, &[], 0);
+                        v["content"] = json!(content);
+                        v["contentHash"] = json!(written.hash);
+                        v
+                    }
+                    Err(error) => return Err(error),
+                };
                 value["ignored"] = json!(ignored(map, &["title", "content"]));
                 return Ok(value);
             }
@@ -222,6 +235,9 @@ async fn update(
     let map = body_object(body)?;
     let base = header_hash(&headers, header::IF_MATCH);
     let (hash, value) = run(app, who, move |ops| {
+        if !ops.who.can_write() {
+            return Err(Error::forbidden());
+        }
         let path = path_of(&id)?;
         let ignored = ignored(&map, &["content"]);
         let hash = match text(&map, "content")? {

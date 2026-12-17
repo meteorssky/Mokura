@@ -5,7 +5,9 @@ Description=Mokura state backup
 [Service]
 Type=oneshot
 User=mokura
-EnvironmentFile=-/etc/mokura/.env
+# 預設備份位置；在 .env 設 MOKURA_BACKUP_DIR 可改（EnvironmentFile 優先於 Environment）
+Environment=MOKURA_BACKUP_DIR=/opt/mokura/backups
+EnvironmentFile=-/opt/mokura/.env
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
@@ -15,5 +17,5 @@ PrivateDevices=yes
 # 要連資料庫主機
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0077
-ReadWritePaths=/var/lib/mokura /var/backups/mokura
-ExecStart=/usr/local/bin/mokura-server --config /etc/mokura/mokura.toml backup /var/backups/mokura
+ReadWritePaths=/opt/mokura/data /opt/mokura/backups
+ExecStart=/opt/mokura/bin/mokura-server --config /opt/mokura/mokura.toml backup ${MOKURA_BACKUP_DIR}

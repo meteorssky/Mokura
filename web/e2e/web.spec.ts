@@ -26,6 +26,7 @@ const preview = (page: Page) => page.frameLocator("[data-testid=preview]");
 
 async function create(page: Page, path: string) {
   await page.getByTestId("new").click();
+  await page.getByTestId("menu-new-note").click();
   await page.getByTestId("ask-input").fill(path);
   await page.getByTestId("choice-ok").click();
   await expect(page.getByTestId("where")).toHaveText(path);
@@ -45,6 +46,18 @@ async function type(page: Page, text: string) {
 async function save(page: Page) {
   await editor(page).click();
   await page.keyboard.press("Control+s");
+}
+
+/** 開啟頂列「更多」選單（DL-102 第一步）；選單項目都收在裡面 */
+async function openMoreMenu(page: Page) {
+  await page.getByTestId("more").click();
+  await expect(page.getByTestId("toolbar-more-menu")).toBeVisible();
+}
+
+/** 開啟文件列「⋯」選單（DL-102 第二步）；改名／移動、分享、刪除收在裡面 */
+async function openDocMenu(page: Page) {
+  await page.getByTestId("doc-more").click();
+  await expect(page.getByTestId("toolbar-doc-menu")).toBeVisible();
 }
 
 test("T27：錯誤密碼進不去；cookie 是 HttpOnly 的 __Host- cookie", async ({ page, context }) => {
@@ -210,6 +223,7 @@ test("W2、W8、W7：改名、歷程還原、刪除與找回、搜尋", async ({
   await save(page);
   await expect(state(page)).toContainText("已儲存");
 
+  await openDocMenu(page);
   await page.getByTestId("move").click();
   await page.getByTestId("ask-input").fill("定稿/正式版.md");
   await page.getByTestId("choice-ok").click();
@@ -225,16 +239,18 @@ test("W2、W8、W7：改名、歷程還原、刪除與找回、搜尋", async ({
   await expect(page.getByTestId("message")).toContainText("已還原");
   expect(file("定稿/正式版.md")).toBe("初版的獨特字串");
 
-  await page.getByTestId("search").click();
+  await page.getByTestId("quick-open").click();
   await page.getByTestId("palette-input").fill("獨特字串");
   await expect(page.getByTestId("palette-list")).toContainText("定稿/正式版.md");
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("palette")).toHaveCount(0);
 
+  await openDocMenu(page);
   await page.getByTestId("delete").click();
   await page.getByTestId("choice-ok").click();
   await expect(page.getByTestId("where")).toHaveText("沒有開啟筆記");
   expect(existsSync(join(vault, "定稿/正式版.md"))).toBe(false);
+  await openMoreMenu(page);
   await page.getByTestId("deleted").click();
   await page
     .locator("li", { hasText: "定稿/正式版.md" })
@@ -271,13 +287,16 @@ test("W13：agent 提案在 Web 接受", async ({ page, request }) => {
   await save(page);
   await expect(state(page)).toContainText("已儲存");
 
+  await openMoreMenu(page);
   await page.getByTestId("settings-btn").click();
+  await page.getByTestId("token-new").click();
   await page.getByTestId("token-label").fill("bot");
   await page.getByTestId("token-kind").selectOption("agent");
-  await page.getByTestId("token-scope").selectOption("inbox");
+  await page.getByTestId("token-scope").selectOption("write");
   await page.getByTestId("token-issue").click();
   await expect(page.getByTestId("secret")).toContainText("mok_");
-  const token = (await page.getByTestId("secret").textContent())!.split("：")[1]!;
+  const token = (await page.getByTestId("secret").textContent())!;
+  await page.getByTestId("token-done").click();
   await page.getByTestId("settings-close").click();
 
   const headers = { authorization: `Bearer ${token}` };
@@ -288,6 +307,7 @@ test("W13：agent 提案在 Web 接受", async ({ page, request }) => {
   });
   expect(proposed.status()).toBe(201);
 
+  await openMoreMenu(page);
   await page.getByTestId("show-proposals").click();
   const row = page.getByTestId("proposals").locator("li", { hasText: "修改 原文.md" });
   await row.getByRole("button", { name: "查看" }).click();
@@ -302,11 +322,13 @@ test("WEB-02、DL-021：有草稿時登出先提示；捨棄後清除瀏覽器�
   await create(page, "未存.md");
   await type(page, "還沒存的東西");
   await page.waitForTimeout(800);
+  await openMoreMenu(page);
   await page.getByTestId("logout").click();
   await expect(page.getByTestId("dialog")).toContainText("未存.md");
   await page.getByTestId("choice-cancel").click();
   await expect(editor(page)).toContainText("還沒存的東西");
   page.on("dialog", (dialog) => void dialog.accept());
+  await openMoreMenu(page);
   await page.getByTestId("logout").click();
   await page.getByTestId("choice-discard").click();
   await expect(page.getByTestId("password")).toBeVisible();
@@ -320,6 +342,7 @@ test("T20、T28：改名時列出受影響檔案；分享頁不需登入且只�
   writeFileSync(join(vault, "連出去.md"), "見 [[被連結]]\n");
   await login(page);
   await openNote(page, "被連結.md");
+  await openDocMenu(page);
   await page.getByTestId("move").click();
   await page.getByTestId("ask-input").fill("換了名字.md");
   await page.getByTestId("choice-ok").click();
@@ -328,6 +351,7 @@ test("T20、T28：改名時列出受影響檔案；分享頁不需登入且只�
   await expect(page.getByTestId("where")).toHaveText("換了名字.md");
   expect(file("連出去.md")).toBe("見 [[換了名字]]\n");
 
+  await openMoreMenu(page);
   await page.getByTestId("shares").click();
   await page.getByTestId("share-create").click();
   await expect(page.getByTestId("share-url")).toContainText("/s/");
@@ -339,4 +363,46 @@ test("T20、T28：改名時列出受影響檔案；分享頁不需登入且只�
   await page.getByTestId("share-list").getByRole("button", { name: "撤銷" }).click();
   await expect(page.getByTestId("side-panel")).toContainText("已撤銷");
   expect((await guest.goto(url))!.status()).toBe(404);
+});
+
+test("W19、F36：首頁短記錄新增、重新整理後仍在、編輯與刪除", async ({ page }) => {
+  await login(page);
+  const input = page.getByTestId("memo-input");
+  await expect(input).toBeVisible();
+
+  // Shift+Enter 換行不送出；中文輸入法組字中按 Enter 不可送出
+  await input.click();
+  await input.fill("第一行");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.insertText("第二行");
+  await input.evaluate((el) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "中文" }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "中文" }));
+  });
+  await expect(page.getByTestId("memo-card")).toHaveCount(0);
+
+  // 正常按 Enter 送出
+  await page.keyboard.press("Enter");
+  const card = page.getByTestId("memo-card").first();
+  await expect(card).toContainText("第一行");
+  await expect(card).toContainText("第二行");
+  await expect(page.getByTestId("memo-pending-item")).toHaveCount(0);
+
+  // 重新整理後仍在
+  await page.reload();
+  await ready(page);
+  await expect(page.getByTestId("memo-card").first()).toContainText("第一行");
+
+  // 單則編輯
+  await page.getByTestId("memo-card").first().getByTestId("memo-edit").click();
+  const editBox = page.getByTestId("memo-edit-input");
+  await editBox.fill("已編輯短記錄");
+  await page.getByTestId("memo-edit-save").click();
+  await expect(page.getByTestId("memo-card").first()).toContainText("已編輯短記錄");
+
+  // 單則刪除
+  await page.getByTestId("memo-card").first().getByTestId("memo-delete").click();
+  await page.getByTestId("choice-ok").click();
+  await expect(page.getByTestId("memo-card")).toHaveCount(0);
 });

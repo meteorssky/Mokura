@@ -1,7 +1,7 @@
-# Linux 主機用的 systemd 單元。
-# 服務帳號的家目錄要設成 /var/lib/mokura（`ProtectHome=yes` 會隱藏 /home，SSH 金鑰讀不到）：
-#   useradd --system --home-dir /var/lib/mokura --create-home mokura
-# 執行檔放 /usr/local/bin，設定放 /etc/mokura/mokura.toml（data_dir = "/var/lib/mokura"）。
+# LXC 或一般 Linux 主機用的 systemd 單元。
+# 服務帳號的家目錄要設成 /opt/mokura/data（`ProtectHome=yes` 會隱藏 /home，SSH 金鑰讀不到）：
+#   useradd --system --home-dir /opt/mokura/data --create-home mokura
+# 程式、設定、資料與備份都在 /opt/mokura：bin/、mokura.toml、data/、backups/（data_dir = "/opt/mokura/data"）。
 [Unit]
 Description=Mokura
 After=network-online.target
@@ -12,13 +12,12 @@ StartLimitIntervalSec=0
 [Service]
 User=mokura
 # 選用：資料庫密碼放環境變數（設定寫 password_env = "PGPASSWORD"）。檔案設 root:mokura 640
-EnvironmentFile=-/etc/mokura/.env
-ExecStart=/usr/local/bin/mokura-server --config /etc/mokura/mokura.toml
+EnvironmentFile=-/opt/mokura/.env
+ExecStart=/opt/mokura/bin/mokura-server --config /opt/mokura/mokura.toml
 Restart=on-failure
 RestartSec=10
 # 停止時等寫入與推送完成
 TimeoutStopSec=60
-StateDirectory=mokura
 # 收緊權限：服務只需要讀寫資料目錄、開網路連線、執行 git 與 ssh
 NoNewPrivileges=yes
 CapabilityBoundingSet=
@@ -41,7 +40,7 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 UMask=0077
-ReadWritePaths=/var/lib/mokura
+ReadWritePaths=/opt/mokura/data
 
 [Install]
 WantedBy=multi-user.target

@@ -5225,6 +5225,7 @@ dependencies = [
  "postgres",
  "rmcp",
  "rpassword",
+ "rusqlite",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",

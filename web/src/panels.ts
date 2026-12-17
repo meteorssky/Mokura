@@ -41,6 +41,22 @@ function errorBox(error: unknown): HTMLElement {
   return h("div", { className: "panel-error", attrs: { role: "alert" }, textContent: text });
 }
 
+const CHANGE_LABELS: Record<string, { text: string; tone: "neutral" | "accent" | "warn" | "danger" | "ok" }> = {
+  A: { text: "新增", tone: "ok" },
+  M: { text: "修改", tone: "neutral" },
+  R: { text: "改名", tone: "accent" },
+  D: { text: "刪除", tone: "danger" },
+};
+
+function optional<T>(value: T | null): T[] {
+  return value ? [value] : [];
+}
+
+export function changeBadge(change: string): HTMLElement | null {
+  const known = CHANGE_LABELS[change];
+  return known ? badge(known.text, known.tone) : null;
+}
+
 function badge(text: string, tone: "neutral" | "accent" | "warn" | "danger" | "ok" = "neutral"): HTMLElement {
   return h("span", { className: `badge badge-${tone}`, textContent: text });
 }
@@ -83,6 +99,7 @@ export async function history(host: Host, toggle = false) {
               "div",
               { className: "row-main" },
               h("span", { className: "row-title", textContent: version.time.replace("T", " ").slice(0, 19) }),
+              ...optional(changeBadge(version.change)),
               badge(version.source),
             ),
             h(
@@ -98,9 +115,18 @@ export async function history(host: Host, toggle = false) {
                     const live = host.current();
                     if (!live || live.path !== notePath) return;
                     setWide(true);
+                    const before = content.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
                     detail.replaceChildren(
                       h("p", { className: "diff-caption", textContent: "上／左：這個版本　下／右：目前編輯中的內容" }),
-                      diffView(content.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"), live.text),
+                      ...(before === live.text
+                        ? [
+                            h("p", {
+                              className: "diff-same",
+                              textContent: "這個版本與目前編輯中的內容完全相同，沒有差異（例如只是改名或搬移的版本）。",
+                            }),
+                          ]
+                        : []),
+                      diffView(before, live.text),
                     );
                   } catch (error) {
                     if (detail.isConnected) detail.replaceChildren(errorBox(error));

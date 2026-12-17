@@ -3,7 +3,7 @@
  "info": {
   "title": "Mokura API",
   "version": "1",
-  "description": "路徑參數 {path} 可含 /。寫入一律經過單一寫入器並產生一個 Git commit。"
+  "description": "路徑參數 {path} 可含 /。寫入一律經過單一寫入器並產生一個 Git commit。agent 類 key 的新增、修改、刪除、追加、附件與提案共用每小時寫入配額（預設 300 筆；改名與 dry_run 不計），超過時回傳 429、Retry-After 標頭與 error.retry_after；user 類 key 與 Web 會話不受此限。各入口功能：REST（/api/v1）提供完整讀寫與 append／move／attachments；MCP（/mcp）固定 13 個工具（含 delete_note，不含 append／move）；刪除時 agent 類 key 須帶 base_hash；HackMD 相容層（/hackmd/v1）提供讀取、新增與帶 If-Match 的覆寫。"
  },
  "servers": [
   {
@@ -115,6 +115,7 @@
       "name": "folder",
       "in": "query",
       "required": false,
+      "description": "限定資料夾前綴（依實際路徑篩選，例如 \"_agent_inbox\" 或 \"工作\"）",
       "schema": {
        "type": "string"
       }
@@ -123,6 +124,7 @@
       "name": "collection",
       "in": "query",
       "required": false,
+      "description": "限定知識庫（依 .mokura/collections.toml 的資料夾對應或筆記 front matter `kb` 篩選；注意 agent 新增的筆記預設不含 `kb` 欄位，未放在知識庫資料夾內時不會出現在 collection 篩選中，改用 folder 即可）",
       "schema": {
        "type": "string"
       }
@@ -139,6 +141,7 @@
    },
    "post": {
     "summary": "建立筆記",
+    "description": "受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。",
     "responses": {
      "201": {
       "description": "已建立",
@@ -146,6 +149,24 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求或 agent 每小時寫入配額上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
         }
        }
       }
@@ -245,6 +266,7 @@
    },
    "put": {
     "summary": "更新；必須帶 base_hash",
+    "description": "受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。",
     "responses": {
      "200": {
       "description": "OK",
@@ -252,6 +274,24 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求或 agent 每小時寫入配額上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
         }
        }
       }
@@ -311,7 +351,7 @@
     }
    },
    "delete": {
-    "summary": "刪除（可從歷程還原）",
+    "summary": "刪除（可從最近刪除還原）；唯讀 key 回 403；agent 類 key 須帶 base_hash 否則回 400，hash 不符回 409；私密與排除資料夾的筆記回 404",
     "responses": {
      "200": {
       "description": "OK",
@@ -365,6 +405,7 @@
   "/append": {
    "post": {
     "summary": "追加到檔尾或章節末尾",
+    "description": "受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。",
     "responses": {
      "200": {
       "description": "OK",
@@ -372,6 +413,24 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求或 agent 每小時寫入配額上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
         }
        }
       }
@@ -418,9 +477,486 @@
     }
    }
   },
+  "/folders": {
+   "get": {
+    "summary": "列出資料夾（含空目錄；私密與排除資料夾對所有 key 視為不存在）",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "folders": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "folders"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "建立資料夾（放入 .gitkeep 並 commit；僅 Web 會話與非 agent 可寫 key）",
+    "description": "受寫入限流管制；超限回 429 與 Retry-After 標頭。",
+    "responses": {
+     "201": {
+      "description": "Created",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求或寫入配額上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/pins": {
+   "get": {
+    "summary": "列出存在且目前看得到的釘選，依釘選時間排列（私密與排除項目對 key 視為不存在）",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "pins": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/PinItem"
+           }
+          }
+         },
+         "required": [
+          "pins"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "新增釘選（重複為冪等，上限 50；僅 Web 會話與非 agent 可寫 key）",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "kind": {
+          "$ref": "#/components/schemas/PinKind"
+         }
+        },
+        "required": [
+         "path",
+         "kind"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK（已存在，冪等回傳）",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PinWriteResult"
+        }
+       }
+      }
+     },
+     "201": {
+      "description": "Created",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PinWriteResult"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "取消釘選（僅 Web 會話與非 agent 可寫 key）",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/PinKind"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PinDeleteResult"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/journal": {
+   "get": {
+    "summary": "依日期與時間倒序列出短記錄",
+    "parameters": [
+     {
+      "name": "before",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "before_time",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JournalPage"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "新增一則短記錄（要求 Idempotency-Key；僅 Web 會話與非 agent 可寫 key）",
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "description": "Created",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JournalWriteResult"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "date": {
+          "type": "string"
+         },
+         "time": {
+          "type": "string"
+         },
+         "content": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "date",
+         "time",
+         "content"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   }
+  },
+  "/journal/{date}/{time}": {
+   "patch": {
+    "summary": "修改單則短記錄（必須帶整檔 base_hash）",
+    "parameters": [
+     {
+      "name": "date",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "time",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JournalWriteResult"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "content": {
+          "type": "string"
+         },
+         "base_hash": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "content",
+         "base_hash"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "刪除單則短記錄（必須帶整檔 base_hash；刪到無區塊時保留檔案）",
+    "parameters": [
+     {
+      "name": "date",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "time",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "base_hash",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JournalDeleteResult"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "錯誤",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/move": {
    "post": {
     "summary": "改名或移動",
+    "description": "改名與移動不計入 agent 每小時寫入配額（仍受一般請求頻率上限限制）。",
     "responses": {
      "200": {
       "description": "OK",
@@ -428,6 +964,24 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
         }
        }
       }
@@ -625,6 +1179,7 @@
       "name": "collection",
       "in": "query",
       "required": false,
+      "description": "限定知識庫（依 .mokura/collections.toml 的資料夾對應或筆記 front matter `kb` 篩選；agent 新增的筆記預設不含 `kb` 欄位）",
       "schema": {
        "type": "string"
       }
@@ -975,6 +1530,7 @@
   "/attachments": {
    "post": {
     "summary": "上傳附件",
+    "description": "受 agent 每小時寫入配額限制（預設 300 筆；user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。",
     "responses": {
      "201": {
       "description": "已建立",
@@ -982,6 +1538,24 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求或 agent 每小時寫入配額上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
         }
        }
       }
@@ -1098,6 +1672,7 @@
    },
    "post": {
     "summary": "提出新筆記或修改",
+    "description": "受每小時寫入／提案配額限制（預設 300 筆，agent 類 key 與其他寫入共用計數）。超限回 429 與 Retry-After 標頭。",
     "responses": {
      "201": {
       "description": "已建立",
@@ -1105,6 +1680,24 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Written"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "超過每分鐘請求或每小時寫入／提案配額上限",
+      "headers": {
+       "Retry-After": {
+        "description": "建議等候秒數",
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
         }
        }
       }
@@ -1378,18 +1971,11 @@
          "scope": {
           "enum": [
            "read",
-           "inbox",
            "write"
           ]
          },
          "days": {
           "type": "integer"
-         },
-         "collections": {
-          "type": "array",
-          "items": {
-           "type": "string"
-          }
          }
         },
         "required": [
@@ -1842,6 +2428,7 @@
          "already_exists",
          "conflict",
          "too_large",
+         "unprocessable",
          "rate_limited",
          "client_outdated",
          "unsupported",
@@ -2016,6 +2603,175 @@
      "kb",
      "snippet",
      "score"
+    ],
+    "additionalProperties": false
+   },
+   "JournalEntry": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string"
+     },
+     "time": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "content": {
+      "type": "string"
+     },
+     "html": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "date",
+     "time",
+     "path",
+     "content",
+     "html",
+     "hash"
+    ],
+    "additionalProperties": false
+   },
+   "JournalPage": {
+    "type": "object",
+    "properties": {
+     "entries": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/JournalEntry"
+      }
+     },
+     "has_more": {
+      "type": "boolean"
+     },
+     "next_before": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "next_before_time": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "entries",
+     "has_more",
+     "next_before",
+     "next_before_time"
+    ],
+    "additionalProperties": false
+   },
+   "JournalWriteResult": {
+    "type": "object",
+    "properties": {
+     "entry": {
+      "$ref": "#/components/schemas/JournalEntry"
+     },
+     "commit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "entry"
+    ],
+    "additionalProperties": false
+   },
+   "JournalDeleteResult": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string"
+     },
+     "commit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "hash"
+    ],
+    "additionalProperties": false
+   },
+   "PinKind": {
+    "type": "string",
+    "enum": [
+     "note",
+     "folder"
+    ]
+   },
+   "PinItem": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/PinKind"
+     },
+     "pinned_at": {
+      "type": "integer",
+      "format": "int64"
+     }
+    },
+    "required": [
+     "path",
+     "kind",
+     "pinned_at"
+    ],
+    "additionalProperties": false
+   },
+   "PinWriteResult": {
+    "type": "object",
+    "properties": {
+     "pin": {
+      "$ref": "#/components/schemas/PinItem"
+     },
+     "changed": {
+      "type": "boolean"
+     },
+     "commit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "pin",
+     "changed"
+    ],
+    "additionalProperties": false
+   },
+   "PinDeleteResult": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/PinKind"
+     },
+     "changed": {
+      "type": "boolean"
+     },
+     "commit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "kind",
+     "changed"
     ],
     "additionalProperties": false
    },
@@ -2286,16 +3042,8 @@
      "scope": {
       "enum": [
        "read",
-       "inbox",
-       "write",
-       "admin"
+       "write"
       ]
-     },
-     "collections": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
      },
      "created": {
       "type": "integer"
@@ -2314,6 +3062,26 @@
        "integer",
        "null"
       ]
+     },
+     "quota": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "agent 類 key 的本小時寫入配額使用量（僅 Web 會話列表回傳）",
+      "properties": {
+       "used": {
+        "type": "integer"
+       },
+       "limit": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "used",
+       "limit"
+      ],
+      "additionalProperties": false
      }
     },
     "required": [
@@ -2321,7 +3089,6 @@
      "label",
      "kind",
      "scope",
-     "collections",
      "created",
      "expires",
      "last_used",
@@ -2342,21 +3109,17 @@
       "type": "string"
      },
      "scope": {
-      "type": "string"
-     },
-     "collections": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
+      "enum": [
+       "read",
+       "write"
+      ]
      }
     },
     "required": [
      "id",
      "label",
      "kind",
-     "scope",
-     "collections"
+     "scope"
     ],
     "additionalProperties": false
    },
@@ -2378,6 +3141,102 @@
        "type": "string"
       }
      },
+     "entrypoints": {
+      "type": "object",
+      "properties": {
+       "rest": {
+        "type": "object",
+        "properties": {
+         "base": {
+          "type": "string"
+         },
+         "description": {
+          "type": "string"
+         },
+         "features": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "base",
+         "description",
+         "features"
+        ],
+        "additionalProperties": false
+       },
+       "mcp": {
+        "type": "object",
+        "properties": {
+         "base": {
+          "type": "string"
+         },
+         "description": {
+          "type": "string"
+         },
+         "tools": {
+          "type": "object",
+          "properties": {
+           "read": {
+            "type": "array",
+            "items": {
+             "type": "string"
+            }
+           },
+           "write": {
+            "type": "array",
+            "items": {
+             "type": "string"
+            }
+           }
+          },
+          "required": [
+           "read",
+           "write"
+          ],
+          "additionalProperties": false
+         }
+        },
+        "required": [
+         "base",
+         "description",
+         "tools"
+        ],
+        "additionalProperties": false
+       },
+       "hackmd": {
+        "type": "object",
+        "properties": {
+         "base": {
+          "type": "string"
+         },
+         "description": {
+          "type": "string"
+         },
+         "features": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "base",
+         "description",
+         "features"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "required": [
+       "rest",
+       "mcp",
+       "hackmd"
+      ],
+      "additionalProperties": false
+     },
      "limits": {
       "type": "object",
       "properties": {
@@ -2386,11 +3245,15 @@
        },
        "attachment_bytes": {
         "type": "integer"
+       },
+       "agent_writes_per_hour": {
+        "type": "integer"
        }
       },
       "required": [
        "note_bytes",
-       "attachment_bytes"
+       "attachment_bytes",
+       "agent_writes_per_hour"
       ],
       "additionalProperties": false
      },
@@ -2403,6 +3266,7 @@
      "api",
      "min_client",
      "features",
+     "entrypoints",
      "limits",
      "token"
     ],
@@ -2431,6 +3295,100 @@
        "object",
        "null"
       ]
+     },
+     "database": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "enum": [
+       "postgres",
+       "sqlite",
+       null
+      ]
+     },
+     "database_config": {
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "properties": {
+         "backend": {
+          "type": "string",
+          "enum": [
+           "postgres",
+           "sqlite"
+          ]
+         },
+         "host": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "port": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         },
+         "database": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "user": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "tls": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "ca_file": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "schema_prefix": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "data_dir": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "password_source": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "backend",
+         "host",
+         "port",
+         "database",
+         "user",
+         "tls",
+         "ca_file",
+         "schema_prefix",
+         "data_dir",
+         "password_source"
+        ],
+        "additionalProperties": false
+       }
+      ]
      }
     },
     "required": [
@@ -2439,7 +3397,9 @@
      "remote_configured",
      "unpushed_commits",
      "index_pending",
-     "push"
+     "push",
+     "database",
+     "database_config"
     ],
     "additionalProperties": false
    },

@@ -13,7 +13,7 @@ use axum::extract::{
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -22,11 +22,16 @@ use serde_json::{Value, json};
 use crate::app::{App, lock};
 use crate::authlog::{self, Credential};
 use crate::error::{Code, Error};
-use crate::ops::{ListQuery, Ops, ProposeEdit, ProposeNote};
-use crate::state::{NewToken, Principal};
+use crate::ops::{
+    ListQuery, MemoDeleteResult, MemoPage, MemoWriteResult, Ops, PinDeleteResult, ProposeEdit,
+    ProposeNote,
+};
+use crate::state::{Entrypoint, NewToken, Principal};
+use mokura_core::pins::PinKind;
 
 pub const MIN_CLIENT: &str = "0.1.0";
-const OPENAPI: &str = include_str!("../openapi.json");
+/// 內嵌的 OpenAPI 合約；`docs.rs` 的文件頁由它產生
+pub(crate) const OPENAPI: &str = include_str!("../openapi.json");
 
 pub struct Failure(pub Error);
 
@@ -152,16 +157,38 @@ fn version_at_least(version: &str, minimum: &str) -> bool {
 pub async fn authenticate(
     State(app): Shared,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    authenticate_as(app, address, request, next, Entrypoint::Rest).await
+}
+
+async fn authenticate_mcp(
+    State(app): Shared,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    authenticate_as(app, address, request, next, Entrypoint::Mcp).await
+}
+
+async fn authenticate_as(
+    app: Arc<App>,
+    address: SocketAddr,
     mut request: Request,
     next: Next,
+    entrypoint: Entrypoint,
 ) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
     // 只記路由樣式，實際網址可能含筆記路徑（DL-022）
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or_else(|| "-".to_owned(), |path| path.as_str().to_owned());
+    let route = request.extensions().get::<MatchedPath>().map_or_else(
+        || match entrypoint {
+            Entrypoint::Mcp => "/mcp".to_owned(),
+            Entrypoint::Rest => "-".to_owned(),
+        },
+        |path| path.as_str().to_owned(),
+    );
     let token = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -191,24 +218,31 @@ pub async fn authenticate(
                 client,
                 ip,
                 touch_session,
+                entrypoint,
             )
         })
         .await
         .unwrap_or_else(|error| Err(Error::internal(error)))
     };
-    let (label, response) = match checked {
+    let (label, source, response) = match checked {
         Ok(who) => {
             let label = who.label.clone();
+            let source = who.source().to_string();
             request.extensions_mut().insert(who);
-            (label, next.run(request).await)
+            (label, source, next.run(request).await)
         }
-        Err(error) => ("-".to_owned(), Failure(error).into_response()),
+        Err(error) => (
+            "-".to_owned(),
+            "-".to_owned(),
+            Failure(error).into_response(),
+        ),
     };
     tracing::info!(
         %method,
         %route,
         status = response.status().as_u16(),
         token = %label,
+        source = %source,
         ms = started.elapsed().as_millis() as u64,
         "request"
     );
@@ -222,6 +256,7 @@ fn check(
     client: Option<String>,
     ip: IpAddr,
     touch_session: bool,
+    entrypoint: Entrypoint,
 ) -> crate::error::Result<Principal> {
     let minute = Duration::from_secs(60);
     let limits = &app.config.limits;
@@ -235,7 +270,7 @@ fn check(
         }
         None => None,
     };
-    let Some(who) = who else {
+    let Some(mut who) = who else {
         // 只記「送了憑證但不對」；沒帶憑證與會話過期不記，以免封掉自己的瀏覽器（DL-064）。
         // 這次回 401 或 429 都只記一行。
         if headers.contains_key(header::AUTHORIZATION) {
@@ -245,6 +280,7 @@ fn check(
             .take(&failures, limits.failed_logins_per_minute, minute)?;
         return Err(Error::new(Code::Unauthorized, "沒有有效的 token"));
     };
+    who.entrypoint = entrypoint;
     app.limiter.take(
         &format!("req:{}:{ip}", who.id),
         limits.requests_per_minute,
@@ -256,10 +292,11 @@ fn check(
             format!("客戶端版本太舊，至少需要 {MIN_CLIENT}"),
         ));
     }
-    if lock(&app.state)
-        .count(&format!("api:{}", who.label))
-        .is_err()
-    {
+    let metric = match entrypoint {
+        Entrypoint::Rest => format!("api:{}", who.label),
+        Entrypoint::Mcp => format!("mcp:{}", who.label),
+    };
+    if lock(&app.state).count(&metric).is_err() {
         tracing::warn!("使用統計寫入失敗");
     }
     Ok(who)
@@ -334,6 +371,63 @@ async fn list_notes(
     respond!(app, who, move |ops| Ok(
         json!({ "notes": ops.list(&query)? })
     ))
+}
+
+async fn list_folders(State(app): Shared, Extension(who): Who) -> Reply<Value> {
+    respond!(app, who, move |ops| Ok(
+        json!({ "folders": ops.list_folders()? })
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateFolder {
+    path: String,
+}
+
+async fn create_folder(
+    State(app): Shared,
+    Extension(who): Who,
+    Body(body): Body<CreateFolder>,
+) -> Result<Response, Failure> {
+    let written = run(app, who, move |ops| ops.create_folder(&body.path)).await?;
+    Ok((StatusCode::CREATED, Json(written)).into_response())
+}
+
+async fn list_pins(State(app): Shared, Extension(who): Who) -> Reply<Value> {
+    respond!(app, who, move |ops| Ok(json!({ "pins": ops.list_pins()? })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreatePin {
+    path: String,
+    kind: PinKind,
+}
+
+async fn create_pin(
+    State(app): Shared,
+    Extension(who): Who,
+    Body(body): Body<CreatePin>,
+) -> Result<Response, Failure> {
+    let (status, payload) = run(app, who, move |ops| ops.add_pin(&body.path, body.kind)).await?;
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+    Ok((status, Json(payload)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeletePinQuery {
+    path: String,
+    kind: PinKind,
+}
+
+async fn delete_pin(
+    State(app): Shared,
+    Extension(who): Who,
+    Query(query): Query<DeletePinQuery>,
+) -> Reply<PinDeleteResult> {
+    respond!(app, who, move |ops| ops.remove_pin(&query.path, query.kind))
 }
 
 #[derive(Deserialize)]
@@ -466,6 +560,99 @@ async fn move_note(
         body.base_hash.as_deref(),
         body.update_links,
         body.dry_run
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoListQuery {
+    before: Option<String>,
+    before_time: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_memos(
+    State(app): Shared,
+    Extension(who): Who,
+    Query(query): Query<MemoListQuery>,
+) -> Reply<MemoPage> {
+    respond!(app, who, move |ops| ops.list_memos(
+        query.before.as_deref(),
+        query.before_time.as_deref(),
+        query.limit,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateMemo {
+    date: String,
+    time: String,
+    content: String,
+}
+
+async fn create_memo(
+    State(app): Shared,
+    Extension(who): Who,
+    headers: HeaderMap,
+    Body(body): Body<CreateMemo>,
+) -> Result<Response, Failure> {
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Failure(Error::invalid("缺少 Idempotency-Key 標頭")))?
+        .to_owned();
+    let (status, payload) = run(app, who, move |ops| {
+        ops.create_memo(&idempotency_key, &body.date, &body.time, &body.content)
+    })
+    .await?;
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+    Ok((status, Json(payload)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateMemo {
+    content: String,
+    base_hash: String,
+}
+
+async fn update_memo(
+    State(app): Shared,
+    Extension(who): Who,
+    path: Result<axum::extract::Path<(String, String)>, PathRejection>,
+    Body(body): Body<UpdateMemo>,
+) -> Reply<MemoWriteResult> {
+    let axum::extract::Path((date, time)) =
+        path.map_err(|error| rejected(StatusCode::BAD_REQUEST, error.body_text()))?;
+    respond!(app, who, move |ops| ops.update_memo(
+        &date,
+        &time,
+        &body.base_hash,
+        &body.content
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteMemoQuery {
+    base_hash: Option<String>,
+}
+
+async fn delete_memo(
+    State(app): Shared,
+    Extension(who): Who,
+    path: Result<axum::extract::Path<(String, String)>, PathRejection>,
+    Query(query): Query<DeleteMemoQuery>,
+) -> Reply<MemoDeleteResult> {
+    let axum::extract::Path((date, time)) =
+        path.map_err(|error| rejected(StatusCode::BAD_REQUEST, error.body_text()))?;
+    respond!(app, who, move |ops| ops.delete_memo(
+        &date,
+        &time,
+        query.base_hash.as_deref()
     ))
 }
 
@@ -921,10 +1108,31 @@ async fn capabilities(State(app): Shared, Extension(who): Who) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "api": "v1",
         "min_client": MIN_CLIENT,
-        "features": ["search", "history", "append", "proposals", "attachments", "mcp", "hackmd"],
+        "features": ["search", "history", "append", "journal", "folders", "pins", "proposals", "attachments", "mcp", "hackmd"],
+        "entrypoints": {
+            "rest": {
+                "base": "/api/v1",
+                "description": "完整讀寫 API，含建立、更新、追加（append）、短記錄（journal）、目錄（folders）、釘選（pins）、移動／改名（move）、附件上傳與提案管理；刪除（DELETE /notes/{path}）可寫 key 皆可，agent 須帶 base_hash，刪除可從最近刪除還原",
+                "features": ["search", "history", "append", "journal", "folders", "pins", "move", "proposals", "attachments", "shares", "tokens"]
+            },
+            "mcp": {
+                "base": "/mcp",
+                "description": "給 AI agent 使用的 MCP 工具介面（唯讀 8 個、可寫 13 個）；刻意不提供 append 與 move，修改既有筆記請用 update_note（須帶 base_hash）",
+                "tools": {
+                    "read": ["search_notes", "read_note", "list_notes", "list_collections", "note_history", "list_backlinks", "read_version", "diff_versions"],
+                    "write": ["create_note", "update_note", "delete_note", "propose_note", "propose_edit"]
+                }
+            },
+            "hackmd": {
+                "base": "/hackmd/v1",
+                "description": "HackMD 相容 API（讀取與新增相容，覆寫須帶 If-Match 內容 hash；不提供刪除與團隊端點）",
+                "features": ["me", "list", "read", "create", "update"]
+            }
+        },
         "limits": {
             "note_bytes": limits.note_bytes,
             "attachment_bytes": limits.attachment_bytes,
+            "agent_writes_per_hour": limits.agent_writes_per_hour,
         },
         "token": who,
     }))
@@ -949,11 +1157,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/capabilities", get(capabilities))
         .route("/status", get(status))
         .route("/notes", get(list_notes).post(create_note))
+        .route("/folders", get(list_folders).post(create_folder))
+        .route("/pins", get(list_pins).post(create_pin).delete(delete_pin))
         .route(
             "/notes/{*path}",
             get(read_note).put(update_note).delete(delete_note),
         )
         .route("/append", post(append))
+        .route("/journal", get(list_memos).post(create_memo))
+        .route(
+            "/journal/{date}/{time}",
+            patch(update_memo).delete(delete_memo),
+        )
         .route("/move", post(move_note))
         .route("/outline/{*path}", get(outline))
         .route("/backlinks/{*path}", get(backlinks))
@@ -983,13 +1198,17 @@ pub fn router(app: Arc<App>) -> Router {
 
     let mcp = Router::new()
         .nest_service("/mcp", crate::mcp::service(app.clone()))
-        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            authenticate_mcp,
+        ));
 
     let hackmd = crate::hackmd::router()
         .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
 
     Router::new()
         .route("/healthz", get(health))
+        .route("/api/docs", get(crate::docs::docs))
         .route("/api/v1/openapi.json", get(openapi))
         .nest("/api/v1", api)
         .merge(crate::web::router())

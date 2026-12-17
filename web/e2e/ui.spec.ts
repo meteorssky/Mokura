@@ -3,6 +3,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { expandFolder } from "./tree";
 
 const vault = join(dirname(fileURLToPath(import.meta.url)), "..", ".e2e", "data", "vault");
 
@@ -20,6 +21,18 @@ async function assertNoHorizontalOverflow(page: Page) {
     innerWidth: window.innerWidth,
   }));
   expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+}
+
+/** 開啟頂列「更多」選單（DL-102 第一步）；選單項目都收在裡面 */
+async function openMoreMenu(page: Page) {
+  await page.getByTestId("more").click();
+  await expect(page.getByTestId("toolbar-more-menu")).toBeVisible();
+}
+
+/** 開啟文件列「⋯」選單（DL-102 第二步）；改名／移動、分享、刪除收在裡面 */
+async function openDocMenu(page: Page) {
+  await page.getByTestId("doc-more").click();
+  await expect(page.getByTestId("toolbar-doc-menu")).toBeVisible();
 }
 
 test("UI-01：三種寬度（1440、1024、390）與深淺色無水平捲動且元件可操作", async ({ browser }) => {
@@ -44,10 +57,14 @@ test("UI-01：三種寬度（1440、1024、390）與深淺色無水平捲動且�
     await page.setViewportSize({ width: 1440, height: 900 });
     await login(page);
     await assertNoHorizontalOverflow(page);
+    await openMoreMenu(page);
     const logout1440 = await page.getByTestId("logout").boundingBox();
     expect(logout1440).not.toBeNull();
     expect(logout1440!.x + logout1440!.width).toBeLessThanOrEqual(1440);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("more")).toBeFocused();
 
+    await expandFolder(page, "測試夾");
     await page
       .locator('button.note[title="測試夾/長長長長長長長長長長的筆記標題測試檔案名稱溢位處理.md"]')
       .click();
@@ -69,10 +86,12 @@ test("UI-01：三種寬度（1440、1024、390）與深淺色無水平捲動且�
     await page.getByTestId("splitter").focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("splitter")).toHaveAttribute("aria-valuenow", "55");
+    await openMoreMenu(page);
     await page.getByTestId("shares").click();
     await expect(page.getByTestId("side-panel")).toBeVisible();
     await assertNoHorizontalOverflow(page);
     await page.getByTestId("choice-close").click();
+    await openMoreMenu(page);
     await page.getByTestId("settings-btn").click();
     await expect(page.getByTestId("settings")).toBeVisible();
     await assertNoHorizontalOverflow(page);
@@ -81,9 +100,11 @@ test("UI-01：三種寬度（1440、1024、390）與深淺色無水平捲動且�
     // 1024 寬度：確認無水平溢出且頂列最右側登出按鈕仍在視窗內
     await page.setViewportSize({ width: 1024, height: 768 });
     await assertNoHorizontalOverflow(page);
+    await openMoreMenu(page);
     const logoutBox = await page.getByTestId("logout").boundingBox();
     expect(logoutBox).not.toBeNull();
     expect(logoutBox!.x + logoutBox!.width).toBeLessThanOrEqual(1024);
+    await page.keyboard.press("Escape");
 
     // 390 手機寬度：抽屜收合、可切換預覽與更多選單、無水平捲動
     await page.setViewportSize({ width: 390, height: 844 });
@@ -102,9 +123,10 @@ test("UI-01：三種寬度（1440、1024、390）與深淺色無水平捲動且�
     await page.keyboard.press("Escape");
     await expect(page.locator("#sidebar")).not.toBeVisible();
 
-    await page.getByTestId("mobile-menu-toggle").click();
+    await openMoreMenu(page);
     await expect(page.getByTestId("logout")).toBeVisible();
     await assertNoHorizontalOverflow(page);
+    await page.keyboard.press("Escape");
 
     expect(outside).toEqual([]);
     await context.close();
@@ -126,9 +148,9 @@ test("UI-02：鍵盤操作主要流程（新增、編輯、儲存、快速開啟
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page);
 
-  // 未開啟筆記時顯示空狀態，儲存按鈕停用
+  // 未開啟筆記時顯示空狀態；文件功能（含儲存）不顯示（DL-102 第二步）
   await expect(page.locator(".empty-overlay")).toBeVisible();
-  await expect(page.getByTestId("save")).toBeDisabled();
+  await expect(page.getByTestId("save")).toBeHidden();
 
   // Alt+N 建立第一篇筆記（並確認組字中 Enter 不會誤送出 ask 對話框）
   await page.keyboard.press("Alt+n");
@@ -170,14 +192,14 @@ test("UI-02：鍵盤操作主要流程（新增、編輯、儲存、快速開啟
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("shortcut-list")).toHaveCount(0);
 
-  // Alt+B 切換側欄，再展開以執行鍵盤搜尋
+  // Alt+B 切換側欄，並透過快速開啟按鈕執行鍵盤搜尋
   await page.keyboard.press("Alt+b");
   await expect(page.locator("#sidebar")).not.toBeVisible();
   await page.keyboard.press("Alt+b");
   await expect(page.locator("#sidebar")).toBeVisible();
 
-  const search = page.getByTestId("search");
-  await search.focus();
+  const quickOpen = page.getByTestId("quick-open");
+  await quickOpen.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("palette")).toBeVisible();
   await page.getByTestId("palette-input").fill("墨藏系統");
@@ -198,7 +220,7 @@ test("UI-02：鍵盤操作主要流程（新增、編輯、儲存、快速開啟
   expect(outside).toEqual([]);
 });
 
-test("UI-03：歷程面板切筆記更新、慢請求不覆蓋新面板、比較用最新編輯內容、切刪更新分享與歷程", async ({
+test("UI-03：歷程對話框顯示對應筆記、慢請求取消後不重開、比較用最新編輯內容、切刪更新分享與按鈕狀態", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -224,57 +246,57 @@ test("UI-03：歷程面板切筆記更新、慢請求不覆蓋新面板、比較
   await page.keyboard.press("Control+s");
   await expect(page.getByTestId("state")).toContainText("已儲存");
 
-  // 1. 歷程面板開著時切到另一篇筆記，面板應保持開啟並更新為新筆記
+  // 1. 歷程改為模態對話框，切換筆記後開啟應顯示新筆記的歷程
   await page.getByTestId("history").click();
-  await expect(page.getByTestId("side-panel")).toContainText("歷程：review/筆記B.md");
+  await expect(page.getByTestId("history-dialog")).toContainText("歷程：review/筆記B.md");
+  await page.getByTestId("history-close").click();
+  await expect(page.getByTestId("history-dialog")).toHaveCount(0);
+
   await page.locator('button.note[title="review/筆記A.md"]').click();
   await expect(page.getByTestId("where")).toHaveText("review/筆記A.md");
-  await expect(page.getByTestId("side-panel")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toContainText("歷程：review/筆記A.md");
 
-  // 3a. 開啟歷程後再輸入新內容，按「比較」應顯示按下當時的編輯器內容
+  // 3a. 先輸入新內容再開啟歷程，按「比較」應顯示編輯器最新未儲存內容
   await editor.click();
   await page.keyboard.press("Control+End");
   await page.keyboard.insertText("\n打開歷程後才新增的段落");
+  await page.getByTestId("history").click();
+  await expect(page.getByTestId("history-dialog")).toContainText("歷程：review/筆記A.md");
   await page.getByTestId("versions").locator("li").first().getByRole("button", { name: "比較" }).click();
-  await expect(page.getByTestId("side-panel")).toContainText("打開歷程後才新增的段落");
-  await page.getByTestId("choice-close").click();
+  await expect(page.getByTestId("history-dialog")).toContainText("打開歷程後才新增的段落");
+  await page.getByTestId("history-close").click();
 
-  // 2. 慢的歷程請求回來後不可蓋掉新開啟的分享面板
+  // 2. 慢的歷程請求在關閉對話框並切換面板後不可覆蓋或重開
   await page.route("**/api/v1/history/**", async (route) => {
     await new Promise((r) => setTimeout(r, 600));
     await route.continue();
   });
   await page.getByTestId("history").click();
+  await expect(page.getByTestId("history-dialog")).toBeVisible();
+  await page.getByTestId("history-close").click();
+  await openMoreMenu(page);
   await page.getByTestId("shares").click();
   await expect(page.getByTestId("share-create")).toBeVisible();
   await page.waitForTimeout(800);
   await expect(page.getByTestId("side-panel")).toContainText("分享連結");
   await expect(page.getByTestId("share-create")).toBeVisible();
-  await expect(page.getByTestId("versions")).toHaveCount(0);
+  await expect(page.getByTestId("history-dialog")).toHaveCount(0);
   await page.unroute("**/api/v1/history/**");
   await page.getByTestId("choice-close").click();
 
-  // 3b. 分享面板在切換筆記與刪除筆記後同步更新，歷程面板在刪除後關閉
+  // 3b. 分享面板在切換筆記與刪除筆記後同步更新，刪除後歷程按鈕停用
+  await openMoreMenu(page);
   await page.getByTestId("shares").click();
   await expect(page.getByTestId("share-create")).toContainText("分享「review/筆記A.md」");
   await page.locator('button.note[title="review/筆記B.md"]').click();
   await expect(page.getByTestId("share-create")).toContainText("分享「review/筆記B.md」");
+  await openDocMenu(page);
   await page.getByTestId("delete").click();
   await page.getByTestId("choice-ok").click();
   await expect(page.getByTestId("where")).toHaveText("沒有開啟筆記");
   await expect(page.getByTestId("share-create")).toHaveCount(0);
   await expect(page.getByTestId("side-panel")).toContainText("開啟一篇筆記才能建立新的分享連結");
+  await expect(page.getByTestId("history")).toBeHidden();
   await page.getByTestId("choice-close").click();
-
-  // 切回筆記 A，開歷程後刪除筆記 A，歷程面板應自動關閉
-  await page.locator('button.note[title="review/筆記A.md"]').click();
-  await expect(page.getByTestId("where")).toHaveText("review/筆記A.md");
-  await page.getByTestId("history").click();
-  await expect(page.getByTestId("side-panel")).toBeVisible();
-  await page.getByTestId("delete").click();
-  await page.getByTestId("choice-ok").click();
-  await expect(page.getByTestId("side-panel")).toBeHidden();
 });
 
 test("UI-04：對話框開啟時擋下全域快捷鍵、精確修飾鍵檢查、明文 HTTP 複製失敗提示", async ({
@@ -310,6 +332,7 @@ test("UI-04：對話框開啟時擋下全域快捷鍵、精確修飾鍵檢查、
   await expect(page.getByTestId("state")).toContainText("未儲存");
 
   // 4. 有模態 dialog[open] 時全域快捷鍵不可在背後生效（也不得開第二個 dialog）
+  await openDocMenu(page);
   await page.getByTestId("delete").click();
   await expect(page.locator("dialog[open]")).toHaveCount(1);
   await page.keyboard.press("Alt+1");
@@ -344,6 +367,7 @@ test("UI-04：對話框開啟時擋下全域快捷鍵、精確修飾鍵檢查、
       });
     }
   });
+  await openMoreMenu(page);
   await page.getByTestId("shares").click();
   await page.getByTestId("share-create").click();
   await expect(page.getByTestId("share-url")).toContainText("/s/");
@@ -395,18 +419,28 @@ test("UI-05：深色模式手動切換（系統淺色切深色、系統深色切
 
   // 開啟歷程差異檢視，切換深色時差異檢視也要跟著變
   await page.getByTestId("history").click();
+  await expect(page.getByTestId("history-dialog")).toBeVisible();
   await page.getByTestId("versions").locator("li").first().getByRole("button", { name: "比較" }).click();
   await expect(page.locator(".diff .cm-editor").first()).toBeVisible();
+  // 剛存檔的版本與目前內容相同：要明說沒有差異，不可留空白
+  await expect(page.locator(".diff-same")).toBeVisible();
 
-  // 系統淺色時，按一下就切到深色
-  await page.getByTestId("theme-toggle").click();
-  await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "dark");
-  await checkColors(page, true);
+  // 系統淺色切換為深色時，歷程差異檢視背景即時跟著切換
+  await page.emulateMedia({ colorScheme: "dark" });
   const diffDarkBg = await page
     .locator(".diff .cm-editor")
     .first()
     .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(rgbLuminance(diffDarkBg)).toBeLessThan(80);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByTestId("history-close").click();
+
+  // 系統淺色時，按一下就切到深色（主題按鈕在「更多」選單內；切換不關閉選單）
+  await openMoreMenu(page);
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "dark");
+  await expect(page.getByTestId("toolbar-more-menu")).toBeVisible();
+  await checkColors(page, true);
 
   // 重新整理後保留深色
   await page.reload();
@@ -421,13 +455,15 @@ test("UI-05：深色模式手動切換（系統淺色切深色、系統深色切
   await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "system");
   await checkColors(page, false);
 
-  // 只用按鈕走完一輪：深色 → 淺色 → 跟隨系統
+  // 只用按鈕走完一輪：深色 → 淺色 → 跟隨系統（選單保持開啟，可以連續按）
+  await openMoreMenu(page);
   await page.getByTestId("theme-toggle").click();
   await page.getByTestId("theme-toggle").click();
   await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "light");
   await checkColors(page, false);
   await page.getByTestId("theme-toggle").click();
   await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "system");
+  await page.keyboard.press("Escape");
   await lightCtx.close();
 
   // 2. 系統深色時手動切淺色，再於 390px 手機選單驗證切換
@@ -440,12 +476,13 @@ test("UI-05：深色模式手動切換（系統淺色切深色、系統深色切
   await checkColors(darkPage, true);
 
   // 系統深色時，按一下就切到淺色
+  await openMoreMenu(darkPage);
   await darkPage.getByTestId("theme-toggle").click();
   await expect(darkPage.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "light");
   await checkColors(darkPage, false);
 
   await darkPage.setViewportSize({ width: 390, height: 844 });
-  await darkPage.getByTestId("mobile-menu-toggle").click();
+  await openMoreMenu(darkPage);
   // 手機選單內按兩下回到跟隨系統；選單保持開啟
   await darkPage.getByTestId("theme-toggle").click();
   await darkPage.getByTestId("theme-toggle").click();
@@ -539,24 +576,30 @@ test("UI-07：首頁資料夾與紙張預覽、遠端圖片不載入、逐層進
     await page.getByTestId("ask-input").fill(path);
     await page.keyboard.press("Enter");
   };
-  await expect(home).toContainText("最近修改");
-  await expect(home.locator(".home-folder-card")).not.toHaveCount(0);
-  await expect(home.locator(".home-folder-sheet")).not.toHaveCount(0);
-  const previewCard = home.locator('.home-note-card[title="首頁夾/子層/首頁筆記.md"]').first();
-  await expect(previewCard).toContainText("首頁筆記");
-  await expect(previewCard.locator('.home-note-thumb img[src*="/api/v1/files/attachments/home-local.png"]')).toBeVisible();
+  // 短記錄不足 5 則時主欄是「繼續寫」、側欄不顯示「最近修改」；達 5 則則相反（DL-116）
+  await expect(home.getByTestId("home-continue").or(home.getByTestId("home-recent"))).toBeVisible();
+  await expect(home.locator(".home-folder-row").first()).toBeVisible();
   await expect(home.locator('img[src*="tracker.example"]')).toHaveCount(0);
 
   await page.screenshot({ path: join(shotDir, "web-home-light.png") });
+  await openMoreMenu(page);
   await page.getByTestId("theme-toggle").click();
   await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "dark");
+  await page.keyboard.press("Escape");
   await page.screenshot({ path: join(shotDir, "web-home-dark.png") });
+  await openMoreMenu(page);
   await page.getByTestId("theme-toggle").click();
   await page.getByTestId("theme-toggle").click();
+  await page.keyboard.press("Escape");
 
   await home.locator('button[title="首頁夾/"]').click();
   await home.locator('button[title="首頁夾/子層/"]').click();
   await expect(home.locator('[aria-current="page"]')).toHaveText("子層");
+  // 資料夾內頁仍是紙張卡片，預覽與本機圖片在這裡檢查
+  const previewCard = home.locator('.home-note-card[title="首頁夾/子層/首頁筆記.md"]').first();
+  await expect(previewCard).toContainText("首頁筆記");
+  await expect(previewCard.locator('.home-note-thumb img[src*="/api/v1/files/attachments/home-local.png"]')).toBeVisible();
+  await expect(home.locator('img[src*="tracker.example"]')).toHaveCount(0);
   await home.getByRole("button", { name: "首頁", exact: true }).click();
   await home.locator('button[title="首頁夾/子層/首頁筆記.md"]').first().click();
   await expect(page.getByTestId("where")).toHaveText("首頁夾/子層/首頁筆記.md");
@@ -594,34 +637,85 @@ test("UI-08：設定頁整頁檢視、外觀同步、token 管理、快捷鍵、
   const settings = page.getByTestId("settings");
   await expect(settings).toBeVisible();
 
-  // 確認 5 個分區與順序
-  const titles = await settings.locator(".settings-section-title").allTextContents();
-  expect(titles).toEqual(["外觀", "連線與資料", "API token", "鍵盤快捷鍵", "關於"]);
+  // 三個分類：預設 API 與整合；外觀與登出已移到「更多」選單，快捷鍵清單改為「關於」的連結（DL-115）
+  await expect(settings.getByTestId("settings-nav").locator("a")).toHaveText(["API 與整合", "伺服器", "關於"]);
+  await expect(settings.getByTestId("settings-pane-api")).toBeVisible();
+  await expect(settings.getByTestId("settings-pane-server")).toBeHidden();
+  await expect(settings.getByTestId("settings-pane-about")).toBeHidden();
+  await expect(settings.getByTestId("theme-choice-dark")).toHaveCount(0);
+  await expect(settings.getByTestId("logout")).toHaveCount(0);
+  await expect(settings.locator(".shortcut-list")).toHaveCount(0);
 
-  // 外觀三個選項與工具列按鈕同步
-  await page.getByTestId("theme-choice-dark").click();
-  await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "dark");
-  await page.getByTestId("theme-choice-system").click();
-  await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-pref", "system");
+  // API 與整合：白話說明（DL-093 只分 read／write）、MCP 端點、API 文件連結
+  const apiPane = settings.getByTestId("settings-pane-api");
+  await expect(apiPane).toContainText("自己的腳本與 CLI");
+  await expect(apiPane).not.toContainText("inbox");
+  await expect(apiPane).not.toContainText("admin");
+  await expect(page.getByTestId("settings-mcp-url")).toContainText("/mcp");
+  await expect(page.getByTestId("settings-api-docs")).toHaveAttribute("href", "/api/docs");
 
-  // 連線與資料：顯示伺服器位址與單檔大小上限
-  await expect(page.getByTestId("settings-server-url")).toContainText("http");
-  await expect(page.getByTestId("settings-note-limit")).toContainText("位元組");
-
-  // API token：白話說明、發行與撤銷
-  await expect(page.getByTestId("settings-tokens")).toContainText("自己的腳本與 CLI");
+  // 新增 token：對話框內顯示一次性密鑰與 MCP 設定，關閉後從 DOM 移除
+  await page.getByTestId("token-new").click();
+  const tokenDialog = page.getByTestId("token-dialog");
+  await expect(tokenDialog).toBeVisible();
+  const scopes = await page
+    .getByTestId("token-scope")
+    .locator("option")
+    .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+  expect(scopes).toEqual(["read", "write"]);
   await page.getByTestId("token-label").fill("ui08-token");
   await page.getByTestId("token-kind").selectOption("user");
   await page.getByTestId("token-scope").selectOption("read");
   await page.getByTestId("token-issue").click();
   await expect(page.getByTestId("secret")).toContainText("mok_");
-  await expect(page.getByTestId("token-list")).toContainText("ui08-token");
-  await page.getByTestId("token-list").locator("li", { hasText: "ui08-token" }).getByRole("button", { name: "撤銷" }).click();
-  await expect(page.getByTestId("token-list").locator("li", { hasText: "ui08-token" })).toContainText("已撤銷");
+  await expect(page.getByTestId("mcp-config")).toContainText("Bearer mok_");
+  await page.getByTestId("token-done").click();
+  await expect(tokenDialog).toHaveCount(0);
+  await expect(page.getByTestId("secret")).toHaveCount(0);
+  await expect(page.getByTestId("mcp-config")).toHaveCount(0);
+  await expect(page.getByTestId("token-active")).toContainText("ui08-token");
+  await expect(page.getByTestId("token-active")).toContainText("user/read");
 
-  // 關於：版本號（非空）與 MIT 授權
+  // 撤銷前確認（#180）：確認後移到已撤銷，收合區內可見
+  await page.getByTestId("token-active").locator("tr", { hasText: "ui08-token" }).getByRole("button", { name: "撤銷" }).click();
+  await expect(page.getByTestId("dialog")).toContainText("ui08-token");
+  await page.getByTestId("choice-ok").click();
+  await expect(page.getByTestId("token-active").locator("tr", { hasText: "ui08-token" })).toHaveCount(0);
+  await expect(page.getByTestId("token-revoked")).toBeVisible();
+  await expect(page.getByTestId("token-revoked")).not.toHaveAttribute("open", "");
+  await page.getByTestId("token-revoked-summary").click();
+  await expect(page.getByTestId("token-revoked").locator("tr", { hasText: "ui08-token" })).toContainText("已撤銷");
+
+  // DL-096：agent token 顯示本小時已用 / 上限
+  await page.getByTestId("token-new").click();
+  await page.getByTestId("token-label").fill("ui08-agent");
+  await page.getByTestId("token-kind").selectOption("agent");
+  await page.getByTestId("token-scope").selectOption("write");
+  await page.getByTestId("token-issue").click();
+  await page.getByTestId("token-done").click();
+  await expect(page.getByTestId("token-active").locator("tr", { hasText: "ui08-agent" })).toContainText("本小時已用 0 / 300");
+  await page.getByTestId("token-active").locator("tr", { hasText: "ui08-agent" }).getByRole("button", { name: "撤銷" }).click();
+  await page.getByTestId("choice-ok").click();
+
+  // 伺服器：位址、資料庫與限制；資料庫細節預設收合
+  await page.getByTestId("settings-nav-server").click();
+  await expect(settings.getByTestId("settings-pane-server")).toBeVisible();
+  await expect(settings.getByTestId("settings-pane-api")).toBeHidden();
+  await expect(page.getByTestId("settings-server-url")).toContainText("http");
+  await expect(page.getByTestId("settings-note-limit")).toContainText("位元組");
+  await expect(page.getByTestId("settings-agent-writes")).toContainText("300");
+  await expect(page.getByTestId("settings-database")).toContainText(/SQLite|PostgreSQL/);
+
+  // 關於：版本號（非空）與 MIT 授權；快捷鍵說明連結
+  await page.getByTestId("settings-nav-about").click();
   await expect(page.getByTestId("settings-version")).not.toHaveText("");
   await expect(page.getByTestId("settings-license")).toHaveText("MIT");
+  await page.getByTestId("settings-shortcuts-link").click();
+  await expect(page.getByTestId("shortcut-list")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("shortcut-list")).toHaveCount(0);
+  await expect(settings).toBeVisible();
+  await page.getByTestId("settings-nav-api").click();
 
   // 關閉設定回到原本筆記，內容與未儲存狀態完好如初
   await page.keyboard.press("Escape");
@@ -635,7 +729,7 @@ test("UI-08：設定頁整頁檢視、外觀同步、token 管理、快捷鍵、
   await page.getByTestId("palette-input").fill(">管理 API token");
   await page.keyboard.press("Enter");
   await expect(settings).toBeVisible();
-  await expect(page.getByTestId("token-label")).toBeFocused();
+  await expect(page.getByTestId("token-new")).toBeFocused();
   await page.getByTestId("settings-close").click();
   await expect(settings).toBeHidden();
 

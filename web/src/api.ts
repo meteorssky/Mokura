@@ -11,6 +11,14 @@ export type Proposal = components["schemas"]["Proposal"];
 export type Token = components["schemas"]["Token"];
 export type Capabilities = components["schemas"]["Capabilities"];
 export type Projects = components["schemas"]["Projects"];
+export type MemoItem = components["schemas"]["JournalEntry"];
+export type MemoPage = components["schemas"]["JournalPage"];
+export type MemoWriteResult = components["schemas"]["JournalWriteResult"];
+export type MemoDeleteResult = components["schemas"]["JournalDeleteResult"];
+export type PinKind = components["schemas"]["PinKind"];
+export type PinItem = components["schemas"]["PinItem"];
+export type PinWriteResult = components["schemas"]["PinWriteResult"];
+export type PinDeleteResult = components["schemas"]["PinDeleteResult"];
 type ErrorBody = components["schemas"]["Error"]["error"];
 
 export class ApiError extends Error {
@@ -37,8 +45,14 @@ export class Api {
   onSignedOut: () => void = () => {};
   onConnection: (online: boolean) => void = () => {};
 
-  private async send(method: string, url: string, body?: BodyInit, json = true): Promise<Response> {
-    const headers: Record<string, string> = {};
+  private async send(
+    method: string,
+    url: string,
+    body?: BodyInit,
+    json = true,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Response> {
+    const headers: Record<string, string> = { ...extraHeaders };
     if (method !== "GET") headers["x-mokura-csrf"] = this.csrf;
     if (body !== undefined && json) headers["content-type"] = "application/json";
     let response: Response;
@@ -65,11 +79,18 @@ export class Api {
     throw new ApiError(response.status, error);
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>,
+  ): Promise<T> {
     const response = await this.send(
       method,
       "/api/v1" + path,
       body === undefined ? undefined : JSON.stringify(body),
+      true,
+      extraHeaders,
     );
     return (await response.json()) as T;
   }
@@ -98,6 +119,16 @@ export class Api {
   capabilities = () => this.call<Capabilities>("GET", "/capabilities");
   status = () => this.call<components["schemas"]["Status"]>("GET", "/status");
   list = async () => (await this.call<{ notes: Summary[] }>("GET", "/notes")).notes;
+  folders = async () => (await this.call<{ folders: string[] }>("GET", "/folders")).folders;
+  createFolder = (path: string) => this.call<Written>("POST", "/folders", { path });
+  pins = async () => (await this.call<{ pins: PinItem[] }>("GET", "/pins")).pins;
+  pin = (path: string, kind: PinKind) =>
+    this.call<PinWriteResult>("POST", "/pins", { path, kind });
+  unpin = (path: string, kind: PinKind) =>
+    this.call<PinDeleteResult>(
+      "DELETE",
+      `/pins?path=${encodeURIComponent(path)}&kind=${encodeURIComponent(kind)}`,
+    );
   read = (path: string) => this.call<Note>("GET", `/notes/${encodePath(path)}`);
   create = (path: string, content: string) =>
     this.call<Written>("POST", "/notes", { path, content });
@@ -149,6 +180,31 @@ export class Api {
   issueToken = (label: string, kind: string, scope: string) =>
     this.call<{ token: string }>("POST", "/tokens", { label, kind, scope });
   revokeToken = (id: string) => this.call("DELETE", `/tokens/${encodeURIComponent(id)}`);
+
+  memos = (before?: string, beforeTime?: string, limit = 20) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (before) params.set("before", before);
+    if (beforeTime) params.set("before_time", beforeTime);
+    return this.call<MemoPage>("GET", `/journal?${params.toString()}`);
+  };
+  createMemo = (idempotencyKey: string, date: string, time: string, content: string) =>
+    this.call<MemoWriteResult>(
+      "POST",
+      "/journal",
+      { date, time, content },
+      { "Idempotency-Key": idempotencyKey },
+    );
+  updateMemo = (date: string, time: string, content: string, baseHash: string) =>
+    this.call<MemoWriteResult>(
+      "PATCH",
+      `/journal/${encodeURIComponent(date)}/${encodeURIComponent(time)}`,
+      { content, base_hash: baseHash },
+    );
+  deleteMemo = (date: string, time: string, baseHash: string) =>
+    this.call<MemoDeleteResult>(
+      "DELETE",
+      `/journal/${encodeURIComponent(date)}/${encodeURIComponent(time)}?base_hash=${encodeURIComponent(baseHash)}`,
+    );
 
   async upload(extension: string, data: Blob): Promise<Written> {
     const url = `/api/v1/attachments?extension=${encodeURIComponent(extension)}`;

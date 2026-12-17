@@ -1,0 +1,147 @@
+/* 工具列與文件列（DL-102）：頂列只放全域功能，文件功能在文件列；
+   「更多」與文件「⋯」選單共用 .toolbar-more-menu 的外觀與 popup-menu.ts 的行為。 */
+
+.toolbar-more-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 230px;
+  max-width: calc(100vw - 16px);
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+}
+
+.more-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.more-menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--border-subtle);
+  border: 0;
+}
+
+/* 選單項目沿用 .btn，改成整列選單項的外觀；深淺色都用同一組變數 */
+.toolbar-more-menu .btn {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+.toolbar-more-menu .btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+
+.toolbar-more-menu .btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+/* 寬視窗下主題／設定／快捷鍵原本是只有圖示的窄按鈕；選單內一律顯示文字與全寬 */
+.toolbar-more-menu .theme-toggle,
+.toolbar-more-menu .settings-btn,
+.toolbar-more-menu .shortcuts-btn {
+  width: 100%;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.toolbar-more-menu .btn .btn-label {
+  display: inline;
+}
+
+/* 「更多」按鈕上的待審提案數量（DL-102） */
+.more-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 窄視窗的「更多」按鈕只留圖示，避免頂列放不下；徽章改掛在右上角 */
+@media (max-width: 900px) {
+  .more-btn {
+    position: relative;
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+  }
+
+  .more-btn .btn-label {
+    display: none;
+  }
+
+  .more-btn .more-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    margin: 0;
+    box-shadow: 0 0 0 2px var(--bg-sidebar);
+  }
+}
+
+/* 文件列（DL-102 第二步）：路徑與狀態、檢視模式、儲存、歷程、文件「⋯」；
+   沒開文件時整列隱藏，寬窄視窗同一結構 */
+.doc-bar {
+  gap: var(--space-2);
+}
+
+.doc-bar .context-meta,
+.doc-bar .segmented,
+.doc-bar .btn {
+  flex-shrink: 0;
+}
+
+/* 窄視窗：儲存與歷程只留圖示、選單項更緊湊，路徑維持 ellipsis，
+   確保 390px 寬不產生水平捲動 */
+@media (max-width: 900px) {
+  .doc-bar {
+    padding: 4px var(--space-2);
+    gap: 6px;
+  }
+
+  .doc-save-btn,
+  .doc-history-btn {
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+  }
+
+  .doc-save-btn .btn-label,
+  .doc-history-btn .btn-label {
+    display: none;
+  }
+
+  .doc-bar .segmented .seg-btn {
+    padding: 0 6px;
+    font-size: 11.5px;
+  }
+
+  /* 「更新預覽中…」是短暫提示，窄視窗不佔位置，避免把文件列撐開 */
+  .doc-bar .preview-loading {
+    display: none;
+  }
+}

@@ -127,6 +127,8 @@ struct RemoteCommand {
 pub struct RemoteWorkspace {
     pub(crate) editor: Entity<EditorState>,
     pub(crate) client: Option<Client>,
+    pub(crate) database_backend: Option<String>,
+    pub(crate) database_config: Vec<(&'static str, String)>,
     drafts: Drafts,
     pub(crate) config_path: Option<PathBuf>,
     /// 把 token 存進認證管理員（測試時關閉）
@@ -424,6 +426,8 @@ impl RemoteWorkspace {
         let mut this = Self {
             editor,
             client,
+            database_backend: None,
+            database_config: Vec::new(),
             drafts: Drafts::new(drafts),
             config_path,
             persist_token,
@@ -606,6 +610,19 @@ impl RemoteWorkspace {
                 } else {
                     this.schedule_home_previews(cx);
                 }
+            },
+        );
+        self.request(
+            window,
+            cx,
+            |client| client.get("/status"),
+            |this, value, _, _| {
+                this.database_backend = match value["database"].as_str() {
+                    Some("sqlite") => Some("SQLite".to_owned()),
+                    Some("postgres") => Some("PostgreSQL".to_owned()),
+                    _ => None,
+                };
+                this.database_config = parse_database_config(&value["database_config"]);
             },
         );
         self.request(
@@ -1322,6 +1339,8 @@ impl RemoteWorkspace {
         }
         self.autosave = None;
         self.client = None;
+        self.database_backend = None;
+        self.database_config.clear();
         self.note = None;
         self.dirty = false;
         self.offline = false;
@@ -1457,7 +1476,7 @@ impl RemoteWorkspace {
         self.toggle_settings(window, cx);
     }
 
-    fn settings_view(&self, pal: &Palette, cx: &mut Context<Self>) -> Div {
+    fn settings_view(&self, tier: ResponsiveTier, pal: &Palette, cx: &mut Context<Self>) -> Div {
         let server = self
             .client
             .as_ref()
@@ -1467,6 +1486,8 @@ impl RemoteWorkspace {
             theme::current_pref(cx),
             crate::settings::SettingsConnection::Remote {
                 server,
+                database: self.database_backend.clone(),
+                database_details: self.database_config.clone(),
                 on_switch_local: Box::new(cx.listener(|this, _, window, cx| {
                     this.leave(window, cx);
                 })),
@@ -1474,6 +1495,7 @@ impl RemoteWorkspace {
                     this.logout(window, cx);
                 })),
             },
+            tier,
             pal,
             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
             Box::new(cx.listener(|this, pref: &ThemePref, window, cx| {
@@ -3587,7 +3609,7 @@ impl Render for RemoteWorkspace {
             .as_deref()
             .is_some_and(|m| m.contains("別處有新版本"));
         let workspace_pane = if self.settings_open {
-            self.settings_view(&pal, cx).into_any_element()
+            self.settings_view(tier, &pal, cx).into_any_element()
         } else if self.note.is_none() {
             self.render_home_view(window, &pal, cx).into_any_element()
         } else {
@@ -3768,6 +3790,79 @@ impl Render for RemoteWorkspace {
                 ))
             })
     }
+}
+
+fn parse_database_config(value: &serde_json::Value) -> Vec<(&'static str, String)> {
+    let Some(obj) = value.as_object() else {
+        return Vec::new();
+    };
+    let backend = obj.get("backend").and_then(|v| v.as_str()).unwrap_or("");
+    let password_source = obj
+        .get("password_source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("未設定")
+        .to_owned();
+    if backend == "sqlite" {
+        let data_dir = obj
+            .get("data_dir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("(未設定)")
+            .to_owned();
+        return vec![("資料目錄", data_dir), ("密碼", password_source)];
+    }
+    if backend == "postgres" {
+        let host = obj.get("host").and_then(|v| v.as_str());
+        let port = obj.get("port").and_then(|v| v.as_u64());
+        let host_display = match (host, port) {
+            (Some(h), Some(p)) if !h.is_empty() => format!("{h}:{p}"),
+            (Some(h), _) if !h.is_empty() => h.to_owned(),
+            _ => "(未設定)".to_owned(),
+        };
+        let mut rows = vec![
+            ("資料庫主機", host_display),
+            (
+                "資料庫名稱",
+                obj.get("database")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(未設定)")
+                    .to_owned(),
+            ),
+            (
+                "資料庫帳號",
+                obj.get("user")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(未設定)")
+                    .to_owned(),
+            ),
+            (
+                "TLS 模式",
+                obj.get("tls")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(未設定)")
+                    .to_owned(),
+            ),
+        ];
+        if let Some(ca) = obj
+            .get("ca_file")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            rows.push(("CA 憑證", ca.to_owned()));
+        }
+        if let Some(prefix) = obj
+            .get("schema_prefix")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            rows.push(("Schema 前綴", prefix.to_owned()));
+        }
+        rows.push(("密碼來源", password_source));
+        return rows;
+    }
+    Vec::new()
 }
 
 #[cfg(test)]

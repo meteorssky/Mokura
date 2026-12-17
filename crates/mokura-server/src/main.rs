@@ -37,6 +37,9 @@ enum Command {
     Reindex,
     /// 匯出使用次數統計（CSV）
     Metrics,
+    /// 檢視生效中的設定（不含密碼）
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// 備份伺服器狀態（帳號、token、分享、統計）到指定資料夾；筆記與歷程由 Git 遠端備份
     Backup { dir: PathBuf },
     /// 把備份灌回空的資料庫（服務要先停止）
@@ -45,12 +48,20 @@ enum Command {
     Import { source: PathBuf },
     /// 筆記庫是空的時候，從 Git 目錄的最後版本寫回筆記（災難還原）
     RestoreVault,
+    /// 唯讀校驗：重算每個檔案的 SHA-256，列出缺少、多出、不符；有差異時結束碼非零（DL-111）
+    Verify,
 }
 
 #[derive(Subcommand)]
 enum UserCommand {
     /// 設定或重設密碼；所有登入中的瀏覽器會被登出
     SetPassword,
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// 列出資料庫各欄位生效值與來源（不讀出、不印出密碼）
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -65,9 +76,6 @@ enum TokenCommand {
         /// 有效天數（最多 730）
         #[arg(long)]
         days: Option<u32>,
-        /// 只能看這些知識庫，可重複指定
-        #[arg(long = "collection")]
-        collections: Vec<String>,
     },
     List,
     /// 用 id 或標籤撤銷
@@ -87,11 +95,8 @@ fn main() -> ExitCode {
 }
 
 fn state(config: &Config) -> Result<State, String> {
-    State::open(
-        &config.database_settings()?,
-        &config.data_dir.join("backups"),
-    )
-    .map_err(|error| error.to_string())
+    State::open(&config.database()?, &config.data_dir.join("backups"))
+        .map_err(|error| error.to_string())
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -104,7 +109,6 @@ fn run(cli: Cli) -> Result<(), String> {
             kind,
             scope,
             days,
-            collections,
         }) => {
             let (token, info) = state(&config)?
                 .issue(&NewToken {
@@ -112,7 +116,6 @@ fn run(cli: Cli) -> Result<(), String> {
                     kind,
                     scope,
                     days,
-                    collections,
                 })
                 .map_err(fail)?;
             eprintln!(
@@ -190,20 +193,7 @@ fn run(cli: Cli) -> Result<(), String> {
             app.store
                 .reconcile(&mokura_server::writer::Source::Import)
                 .map_err(fail)?;
-            println!("匯入筆記 {}、圖片 {}", report.notes, report.images);
-            for (title, items) in [
-                ("改名", &report.renamed),
-                ("略過", &report.skipped),
-                ("仍指向外部的圖片（沒有下載）", &report.remote_images),
-                ("找不到的圖片", &report.missing_images),
-            ] {
-                if !items.is_empty() {
-                    println!("\n{title}（{}）", items.len());
-                    for (left, right) in items {
-                        println!("  {left}\t{right}");
-                    }
-                }
-            }
+            print!("{report}");
             Ok(())
         }
         Command::RestoreVault => {
@@ -217,6 +207,24 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{day},{name},{count}");
             }
             Ok(())
+        }
+        Command::Config(ConfigCommand::Show) => {
+            print!("{}", config.format_database_show()?);
+            Ok(())
+        }
+        Command::Verify => {
+            let report = mokura_server::verify::run(&config).map_err(fail)?;
+            print!("{report}");
+            if report.is_clean() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "校驗有差異：缺少 {}、多出 {}、不符 {}",
+                    report.missing.len(),
+                    report.extra.len(),
+                    report.mismatched.len()
+                ))
+            }
         }
     }
 }
@@ -254,6 +262,12 @@ fn serve(config: Config) -> Result<(), String> {
         .clone()
         .unwrap_or_else(|| mokura_core::logging::default_dir(config.data_dir.join("logs")));
     mokura_core::logging::init(&log_dir, "warn,mokura_server=info")?;
+    if let Some(database) = &config.database {
+        let overridden = database.overridden_fields();
+        if !overridden.is_empty() {
+            tracing::info!(fields = ?overridden, "環境變數已覆寫設定檔的資料庫欄位");
+        }
+    }
     run_server(config).inspect_err(|message| tracing::error!("{message}"))
 }
 

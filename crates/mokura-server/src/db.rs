@@ -1,9 +1,11 @@
-//! PostgreSQL 連線（DBM-02..04、DL-056）。狀態與索引各持一條同步連線。
+//! 資料庫連線（DBM-02..04、DL-056、DL-079）。後端是 PostgreSQL 或 SQLite，由設定選擇；
+//! 狀態與索引各持一條同步連線。
 //!
-//! 只能在阻塞執行緒使用：在非同步函式裡連線或查詢會 panic。
+//! 只能在阻塞執行緒使用：PostgreSQL 的同步用戶端在非同步函式裡連線或查詢會 panic；
+//! SQLite 的檔案操作也會卡住非同步執行緒。
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,42 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// 單一敘述的上限；全量重建是分批寫入，不會超過
 const STATEMENT_TIMEOUT_MS: u32 = 60_000;
 
+/// `[database] backend`（DL-079）。省略時是 PostgreSQL，既有設定檔不必改。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    #[default]
+    Postgres,
+    /// 狀態與索引放在 `data_dir` 的檔案裡；只供單一服務端程序使用
+    Sqlite,
+}
+
+impl Backend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
+/// 解析完成、可以連線的資料庫設定
+#[derive(Debug, Clone)]
+pub enum Database {
+    Postgres(Settings),
+    /// 放 `app_state.db` 與 `search.db` 的資料夾（`data_dir`）
+    Sqlite(PathBuf),
+}
+
+impl Database {
+    pub fn backend(&self) -> Backend {
+        match self {
+            Self::Postgres(_) => Backend::Postgres,
+            Self::Sqlite(_) => Backend::Sqlite,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TlsMode {
@@ -34,6 +72,16 @@ pub enum TlsMode {
     Require,
     /// 明文；只在明確指定時使用
     Disable,
+}
+
+impl TlsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::VerifyFull => "verify-full",
+            Self::Require => "require",
+            Self::Disable => "disable",
+        }
+    }
 }
 
 /// 不會出現在 `Debug` 輸出的密碼
@@ -241,7 +289,7 @@ impl Db {
         let client = settings.connect(&schema).map_err(|detail| {
             let mut error = Error::invalid(detail);
             // 不是參數寫錯，通用提示會誤導
-            error.hint = "修正設定或資料庫後重新啟動";
+            error.hint = "修正設定或資料庫後重新啟動".into();
             error
         })?;
         Ok(Self {
@@ -358,6 +406,192 @@ pub fn schema_version(db: &mut Db) -> Result<usize> {
     Ok(usize::try_from(version).unwrap_or(0))
 }
 
+/// SQLite 的鎖等待上限：主機上的管理指令與服務同時寫入時排隊
+const SQLITE_BUSY: Duration = Duration::from_secs(10);
+
+/// 服務端兩個 SQLite 檔（`app_state.db`、`search.db`）共用的標準化開啟與檢查控制代碼（DL-079）
+pub struct SqliteFile<T> {
+    inner: T,
+    file: PathBuf,
+}
+
+impl<T> std::ops::Deref for SqliteFile<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl<T> std::ops::DerefMut for SqliteFile<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl<T> SqliteFile<T> {
+    /// 以標準化設定開啟 SQLite 檔並執行初始化／遷移，結束後再次收緊主檔與 `-wal`、`-shm` 權限。
+    pub fn open_with(
+        file: PathBuf,
+        init: impl FnOnce(rusqlite::Connection) -> Result<T>,
+    ) -> Result<Self> {
+        let connection = open_sqlite(&file)?;
+        let inner = init(connection)?;
+        tighten_sqlite_permissions(&file)?;
+        Ok(Self { inner, file })
+    }
+
+    /// 確保主檔與 `-wal`、`-shm` 在 Unix 上為 0600
+    pub fn tighten_permissions(&self) -> Result<()> {
+        tighten_sqlite_permissions(&self.file)
+    }
+
+    /// 實際讀取磁碟上的資料庫檔與指定資料表，確認檔案存在且未損壞
+    pub fn ping(&self, connection: &rusqlite::Connection, table: &str) -> Result<()> {
+        ping_sqlite(connection, &self.file, table)
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
+fn sqlite_sidecar_paths(file: &Path) -> [PathBuf; 3] {
+    let mut wal = file.as_os_str().to_os_string();
+    wal.push("-wal");
+    let mut shm = file.as_os_str().to_os_string();
+    shm.push("-shm");
+    [file.to_path_buf(), PathBuf::from(wal), PathBuf::from(shm)]
+}
+
+/// Unix 上將 SQLite 主檔與 `-wal`、`-shm` 設為 0600（含既有檔案）。
+/// 狀態庫含密碼與 token 雜湊，索引含筆記標題與搜尋詞，皆不可讓同機其他帳號讀取。
+pub fn tighten_sqlite_permissions(file: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::Permissions::from_mode(0o600);
+        for candidate in sqlite_sidecar_paths(file) {
+            match std::fs::metadata(&candidate) {
+                Ok(meta) if meta.is_file() => {
+                    std::fs::set_permissions(&candidate, mode.clone())?;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
+}
+
+/// 實際讀取 SQLite 資料庫檔與資料表，避免只跑 `SELECT 1` 或只看記憶體快取（DL-079）。
+/// 用 `LIMIT 1` 只讀表頭與首頁，不做全庫掃描；檔案不見或損壞時回報錯誤。
+pub fn ping_sqlite(connection: &rusqlite::Connection, file: &Path, table: &str) -> Result<()> {
+    use rusqlite::{OpenFlags, OptionalExtension as _};
+    if table.is_empty() || !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(Error::invalid("不合法的資料表名稱"));
+    }
+    let sql = format!("SELECT * FROM {table} LIMIT 1");
+    connection.query_row(&sql, [], |_| Ok(())).optional()?;
+    let probe = rusqlite::Connection::open_with_flags(
+        file,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    probe.busy_timeout(SQLITE_BUSY)?;
+    probe.query_row(&sql, [], |_| Ok(())).optional()?;
+    Ok(())
+}
+
+/// 開啟（必要時建立）SQLite 檔案：WAL、等鎖、外鍵檢查。主檔與 `-wal`、`-shm` 只有擁有者可讀寫。
+pub fn open_sqlite(file: &Path) -> Result<rusqlite::Connection> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    #[cfg(unix)]
+    if !file.exists() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // 新建時直接以 0600 建立，避免出現較寬權限的空窗
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(file)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    // 既有的主檔與 -wal／-shm 開啟時就先收緊權限
+    tighten_sqlite_permissions(file)?;
+    let connection = rusqlite::Connection::open(file).map_err(|error| {
+        let mut error = Error::invalid(format!("開不了資料庫檔 {}：{error}", file.display()));
+        error.hint = "檢查 data_dir 是否存在且可寫".into();
+        error
+    })?;
+    connection.busy_timeout(SQLITE_BUSY)?;
+    connection.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+    // PRAGMA 可能剛建立 -shm，再收緊一次
+    tighten_sqlite_permissions(file)?;
+    Ok(connection)
+}
+
+/// SQLite 版的 [`migrate`]：同樣的 `schema_version` 表與版本號，備份才能跨後端還原。
+/// `BEGIN IMMEDIATE` 讓同時啟動的程序排隊，中途失敗全部退回。
+pub fn migrate_sqlite(connection: &mut rusqlite::Connection, migrations: &[&str]) -> Result<()> {
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    transaction
+        .execute_batch("CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL);")?;
+    let version: i64 = transaction.query_row(
+        "SELECT coalesce(max(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )?;
+    let version = usize::try_from(version).unwrap_or(0);
+    if version > migrations.len() {
+        return Err(Error::invalid("資料庫檔是較新版本建立的，請升級服務端"));
+    }
+    if version < migrations.len() {
+        for sql in &migrations[version..] {
+            transaction.execute_batch(sql)?;
+        }
+        transaction.execute("DELETE FROM schema_version", [])?;
+        let latest = i64::try_from(migrations.len()).map_err(Error::internal)?;
+        transaction.execute("INSERT INTO schema_version(version) VALUES (?1)", [latest])?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+/// SQLite 版的 [`schema_version`]
+pub fn sqlite_schema_version(connection: &rusqlite::Connection) -> Result<usize> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(0);
+    }
+    let version: i64 = connection.query_row(
+        "SELECT coalesce(max(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(version).unwrap_or(0))
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::internal(error.to_string())
+    }
+}
+
 impl From<postgres::Error> for Error {
     fn from(error: postgres::Error) -> Self {
         // 驅動的 Display 只有「db error」，原因在 source
@@ -368,13 +602,97 @@ impl From<postgres::Error> for Error {
     }
 }
 
-/// 測試用：每組測試一個 schema 前綴，結束後刪掉（DBM-03）
+/// 測試用：每組測試一個 schema 前綴，結束後刪掉（DBM-03）。
+/// `MOKURA_TEST_BACKEND=sqlite` 時改用 SQLite，不需要 `TEST_DATABASE_URL`（DL-079）。
 pub mod testing {
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{Secret, Settings, TlsMode};
+    use super::{Backend, Database, Secret, Settings, TlsMode};
 
     pub const URL_VARIABLE: &str = "TEST_DATABASE_URL";
+    pub const BACKEND_VARIABLE: &str = "MOKURA_TEST_BACKEND";
+
+    /// 這一輪測試用哪個後端；沒設定是 PostgreSQL
+    pub fn backend() -> Backend {
+        match std::env::var(BACKEND_VARIABLE).as_deref() {
+            Ok("sqlite") => Backend::Sqlite,
+            Ok("postgres" | "") | Err(_) => Backend::Postgres,
+            Ok(other) => panic!("{BACKEND_VARIABLE} 只能是 sqlite 或 postgres，不是 {other}"),
+        }
+    }
+
+    /// 只對 PostgreSQL 有意義的測試（連線、schema、網路中斷）在 SQLite 那一輪略過
+    pub fn skip_unless_postgres(name: &str) -> bool {
+        let skip = backend() == Backend::Sqlite;
+        if skip {
+            eprintln!("{name}：只適用 PostgreSQL，SQLite 這一輪略過");
+        }
+        skip
+    }
+
+    /// 是否另有可用的 PostgreSQL 測試資料庫（跨後端測試用）
+    pub fn postgres_available() -> bool {
+        parse(std::env::var(URL_VARIABLE).ok()).is_ok()
+    }
+
+    /// 給測試服務的 `[database]`：依這一輪的後端。SQLite 的檔案放在服務的 `data_dir`。
+    pub fn database(dir: &Path) -> crate::config::DatabaseConfig {
+        match backend() {
+            Backend::Sqlite => crate::config::DatabaseConfig::sqlite(),
+            Backend::Postgres => for_directory(dir).into(),
+        }
+    }
+
+    /// 一組隔離的資料庫：PostgreSQL 是一組 schema，SQLite 是一個暫存資料夾。丟棄時刪除。
+    pub struct Fixture {
+        pub database: Database,
+        dir: PathBuf,
+        _schemas: Option<Schemas>,
+    }
+
+    impl Fixture {
+        /// 這一輪的後端
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            Self::with(backend())
+        }
+
+        pub fn with(backend: Backend) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "mokura-db-{}-{}-{}",
+                crate::state::now(),
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("建立測試資料夾");
+            let (database, schemas) = match backend {
+                Backend::Sqlite => (Database::Sqlite(dir.join("db")), None),
+                Backend::Postgres => {
+                    let schemas = Schemas::new();
+                    (Database::Postgres(schemas.0.clone()), Some(schemas))
+                }
+            };
+            Self {
+                database,
+                dir,
+                _schemas: schemas,
+            }
+        }
+
+        /// 這組測試的暫存資料夾（放備份等）
+        pub fn dir(&self) -> &Path {
+            &self.dir
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
     /// 這麼久以前留下的測試 schema 視為前次中斷的殘留
     const STALE_SECONDS: i64 = 3600;
 
@@ -500,8 +818,38 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{Schemas, parse};
+    use super::testing::{self, Schemas, parse};
     use super::*;
+
+    /// DL-079：SQLite 的遷移可重跑、失敗全部退回、較新的版本拒絕開啟；兩個後端版本數相同。
+    #[test]
+    fn dl079_sqlite_migrations() {
+        let fixture = testing::Fixture::with(Backend::Sqlite);
+        let file = fixture.dir().join("probe.db");
+        const FIRST: &str = "CREATE TABLE a(n INTEGER); INSERT INTO a VALUES (1);";
+        const SECOND: &str = "INSERT INTO a VALUES (2);";
+        let mut db = open_sqlite(&file).unwrap();
+        assert_eq!(sqlite_schema_version(&db).unwrap(), 0);
+        migrate_sqlite(&mut db, &[FIRST]).unwrap();
+        migrate_sqlite(&mut db, &[FIRST]).unwrap();
+        let rows = |db: &rusqlite::Connection| -> i64 {
+            db.query_row("SELECT count(*) FROM a", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(rows(&db), 1);
+        assert!(migrate_sqlite(&mut db, &[FIRST, SECOND, "SELECT nope"]).is_err());
+        assert_eq!(rows(&db), 1);
+        assert_eq!(sqlite_schema_version(&db).unwrap(), 1);
+        migrate_sqlite(&mut db, &[FIRST, SECOND]).unwrap();
+        assert_eq!(rows(&db), 2);
+        let error = migrate_sqlite(&mut db, &[FIRST]).unwrap_err();
+        assert!(error.message.contains("較新版本"), "{}", error.message);
+        // 備份的版本號兩邊要一致
+        assert_eq!(
+            crate::state::SCHEMA.len(),
+            crate::state::SQLITE_SCHEMA.len()
+        );
+    }
 
     /// DBM-03：沒設定或指到正式資料庫時，錯誤訊息要講清楚。
     #[test]
@@ -532,6 +880,9 @@ mod tests {
     /// DBM-03：平行的測試互不干擾，結束後清乾淨。
     #[test]
     fn dbm03_schemas_are_isolated_and_removed() {
+        if testing::skip_unless_postgres("dbm03_schemas_are_isolated_and_removed") {
+            return;
+        }
         let threads: Vec<_> = (0..4)
             .map(|n| {
                 std::thread::spawn(move || {
@@ -568,6 +919,9 @@ mod tests {
     /// DBM-09：遷移可重跑、同時啟動只跑一次、失敗全部退回、較新的版本拒絕啟動。
     #[test]
     fn dbm09_migrations() {
+        if testing::skip_unless_postgres("dbm09_migrations") {
+            return;
+        }
         let schemas = Schemas::new();
         let open = || Db::open(&schemas.0, "migrate_probe").unwrap();
         const FIRST: &str = "CREATE TABLE a(n int); INSERT INTO a VALUES (1);";
@@ -603,6 +957,9 @@ mod tests {
     /// DBM-09：`app_state` 的定義可以建立。
     #[test]
     fn dbm09_state_schema_applies() {
+        if testing::skip_unless_postgres("dbm09_state_schema_applies") {
+            return;
+        }
         let schemas = Schemas::new();
         let mut db = Db::open(&schemas.0, "app_state").unwrap();
         migrate(&mut db, crate::state::SCHEMA).unwrap();
@@ -615,12 +972,15 @@ mod tests {
             )
             .unwrap()
             .get(0);
-        assert_eq!(tables, 6);
+        assert_eq!(tables, 7);
     }
 
     /// DBM-02：斷線後重連；在非同步環境丟棄不會 panic。
     #[test]
     fn dbm02_reconnects_and_drops_inside_async() {
+        if testing::skip_unless_postgres("dbm02_reconnects_and_drops_inside_async") {
+            return;
+        }
         let schemas = Schemas::new();
         let mut db = Db::open(&schemas.0, "public_probe").unwrap();
         let pid = |db: &mut Db| -> i32 {

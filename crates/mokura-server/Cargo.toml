@@ -15,10 +15,12 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
 jiff = "0.2"
-mokura-core = { version = "0.1.0", path = "../mokura-core", features = ["logging"] }
+mokura-core = { version = "0.1.0", path = "../mokura-core", features = ["logging", "sqlite-index"] }
 postgres = "0.19"
 rmcp = { version = "3", features = ["server", "transport-streamable-http-server"] }
 rpassword = "7"
+# backend = "sqlite" 的狀態資料庫（DL-079）；與 mokura-core 的索引同一版
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -32,8 +34,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-# 只用來和 PostgreSQL 索引比對結果
-mokura-core = { path = "../mokura-core", features = ["sqlite-index"] }
 jsonschema = { version = "0.65.0", default-features = false }
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }

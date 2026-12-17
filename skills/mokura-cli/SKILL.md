@@ -30,7 +30,8 @@ mokura capture "臨時想到的事"                              # 丟進收件�
 mokura put 工作/週報.md 草稿.md --base-hash <hash>          # 整篇覆寫要帶讀到的 hash
 ```
 
-agent token 不能直接建立或覆寫（退出碼 5），改用 MCP 的 `propose_note`、`propose_edit`。
+唯讀 key 不能寫入（退出碼 5）；agent key 可刪除但須帶 `base_hash`（可從最近刪除還原），也可改用 MCP 的 `propose_note`、`propose_edit`。私密筆記對所有 API／MCP key 不可見。
+管理 token 請至 Web 設定頁（設定 → API token）或於服務端主機執行 `mokura-server token`。
 不要主動刪除或改名筆記，除非使用者明確要求。
 
 ## 退出碼

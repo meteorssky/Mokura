@@ -1,0 +1,210 @@
+/* 側欄月曆（W20、DL-100）。沿用 style.css 的主題變數，支援淺／深色與窄視窗。 */
+
+.cal {
+  flex-shrink: 0;
+  margin: 0 var(--space-3) var(--space-2);
+  padding: var(--space-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+}
+
+.cal-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  padding-left: var(--space-1);
+  white-space: nowrap;
+}
+
+.cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.cal-nav-btn,
+.cal-today-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
+}
+
+.cal-nav-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.cal-today-btn {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.cal-nav-btn:hover,
+.cal-today-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.cal-nav-btn:focus-visible,
+.cal-today-btn:focus-visible,
+.cal-day:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  position: relative;
+  z-index: 1;
+}
+
+.cal-nav-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.cal-nav-prev {
+  transform: rotate(180deg);
+}
+
+.cal-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cal-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.cal-weekday {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 0;
+  user-select: none;
+}
+
+.cal-cell {
+  min-width: 0;
+}
+
+.cal-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  height: 28px;
+  padding: 2px 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.1;
+  cursor: default;
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease), border-color var(--duration) var(--ease);
+}
+
+.cal-day.is-outside {
+  opacity: 0.42;
+}
+
+.cal-day.is-outside.has-notes {
+  opacity: 0.72;
+}
+
+.cal-day.has-notes {
+  color: var(--text-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cal-day.has-notes:not(.is-selected):hover {
+  background: var(--bg-hover);
+}
+
+.cal-day.is-today {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.cal-day.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: 700;
+  opacity: 1;
+}
+
+.cal-day.is-selected:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.cal-day-num {
+  display: block;
+}
+
+.cal-dot {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.cal-day.is-selected .cal-dot {
+  background: var(--text-on-accent);
+}
+
+@media (max-width: 900px) {
+  .cal {
+    margin: 0 var(--space-2) var(--space-2);
+  }
+
+  .cal-day {
+    height: 30px;
+  }
+}
+
+@media (forced-colors: active) {
+  .cal-dot {
+    background: CanvasText;
+    border: 1px solid CanvasText;
+  }
+
+  .cal-day.is-selected {
+    border: 2px solid Highlight;
+  }
+
+  .cal-day.is-selected .cal-dot {
+    background: HighlightText;
+    border-color: HighlightText;
+  }
+}

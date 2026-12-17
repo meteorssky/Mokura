@@ -9,7 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# 桌面版本機模式的 SQLite 索引（DBM-20）；服務端用 PostgreSQL，不需要
+# SQLite 索引：桌面版本機模式（DBM-20），以及服務端 backend = "sqlite"（DL-079）
 sqlite-index = ["dep:rusqlite"]
 # 服務端與桌面版的檔案日誌（DL-060）
 logging = ["dep:jiff", "dep:tracing", "dep:tracing-subscriber"]

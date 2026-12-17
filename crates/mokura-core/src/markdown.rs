@@ -130,4 +130,20 @@ mod tests {
             ]
         );
     }
+
+    /// DL-095 待重現（12）：內容以空行開頭、其後接 `---` 時，outline 會不會把 front matter 當成 setext 標題。
+    /// 僅記錄重現結果，不修改行為。
+    #[test]
+    fn repro_dl095_outline_leading_blank_line_frontmatter() {
+        let source = "\n---\ntitle: 假標題\nsource: agent\n---\n# 真正標題\n內文\n";
+        let headings = outline(source);
+        // 目前 frontmatter::parse 要求 `---` 在第一行，因此整段被當成內文，第二個 `---` 把 YAML 解析成 level 2 setext 標題。
+        assert_eq!(headings.len(), 2, "{headings:?}");
+        assert_eq!(headings[0].level, 2);
+        assert!(headings[0].title.contains("title: 假標題"), "{headings:?}");
+        assert_eq!(
+            (headings[1].level, headings[1].title.as_str()),
+            (1, "真正標題")
+        );
+    }
 }

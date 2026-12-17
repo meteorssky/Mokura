@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { Hit, Projects } from "./api";
-import { arrange, inScope, mergeHits, parseScopeKey, scopeKey, scopePaths, validScope } from "./projects";
+import type { Hit, Projects, Summary } from "./api";
+import {
+  arrange,
+  filterScopeFolders,
+  inScope,
+  mergeHits,
+  parseScopeKey,
+  scopeKey,
+  scopePaths,
+  validScope,
+} from "./projects";
 
 const data: Projects = {
   projects: [
@@ -62,5 +71,18 @@ describe("專案範圍（W14）", () => {
     const hit = (path: string, score: number) => ({ path, score }) as Hit;
     const merged = mergeHits([[hit("a", 1), hit("b", 3)], [hit("b", 3), hit("c", 2)]], 2);
     expect(merged.map((h) => h.path)).toEqual(["b", "c"]);
+  });
+
+  it("依專案範圍合理篩選空目錄與資料夾", () => {
+    const folders = ["Lab", "Lab/空子夾", "Net", "Mokura", "隨筆", "特別"];
+    const note = (path: string) => ({ path, title: "", hash: "", modified: 0, tags: [], kb: [] }) as Summary;
+    expect(filterScopeFolders(folders, [], { kind: "all" }, data)).toEqual(folders);
+    expect(
+      filterScopeFolders(folders, [note("Net/b.md"), note("特別/跨界.md")], { kind: "project", name: "homelab" }, data),
+    ).toEqual(["Lab", "Lab/空子夾", "Net", "特別"]);
+    expect(
+      filterScopeFolders(folders, [note("Lab/a.md"), note("Mokura/c.md")], { kind: "group", name: "工作" }, data),
+    ).toEqual(["Lab", "Lab/空子夾", "Net", "Mokura"]);
+    expect(filterScopeFolders(folders, [note("雜記.md")], { kind: "none" }, data)).toEqual(["隨筆", "特別"]);
   });
 });

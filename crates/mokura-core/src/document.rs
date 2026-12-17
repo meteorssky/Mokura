@@ -167,7 +167,7 @@ impl Document {
 }
 
 /// 只有「每個換行都是 CRLF」才視為 CRLF，否則轉換會改到未編輯的內容。
-fn detect_ending(text: &str) -> LineEnding {
+pub(crate) fn detect_ending(text: &str) -> LineEnding {
     let lf = text.matches('\n').count();
     if lf > 0 && text.matches("\r\n").count() == lf {
         LineEnding::CrLf

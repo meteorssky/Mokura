@@ -7,7 +7,7 @@
   [{"id": "t1", "prompt": "...", "expect": {"answer_contains": ["..."],
     "proposal_contains": "...", "proposal_for": "path.md"}}]
 
-    MOKURA_URL=http://127.0.0.1:8787 MOKURA_TOKEN=<agent inbox token> \
+    MOKURA_URL=http://127.0.0.1:8787 MOKURA_TOKEN=<agent write token> \
     MOKURA_OWNER_TOKEN=<唯讀使用者 token> \
       python scripts/eval_agent.py scripts/agent_tasks.sample.json --repeat 3
 

@@ -1,4 +1,4 @@
-# Mokura 服務端映像
+# Mokura 服務端映像。同時支援 PostgreSQL 與內嵌 SQLite（不需額外執行期套件）。
 # 在儲存庫根目錄執行：docker build -f deploy/Dockerfile -t mokura .
 
 FROM node:24-slim AS web

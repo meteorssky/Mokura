@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use crate::config::ThemePref;
 use crate::theme::Palette;
-use crate::ui;
+use crate::ui::{self, ResponsiveTier};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ThemeHandler = Box<dyn Fn(&ThemePref, &mut Window, &mut App)>;
@@ -21,6 +21,8 @@ pub enum SettingsConnection {
     },
     Remote {
         server: String,
+        database: Option<String>,
+        database_details: Vec<(&'static str, String)>,
         on_switch_local: ClickHandler,
         on_logout: ClickHandler,
     },
@@ -60,6 +62,7 @@ fn kv_row(label: &'static str, value: impl Into<SharedString>, pal: &Palette) ->
 pub fn settings_page(
     theme_pref: ThemePref,
     connection: SettingsConnection,
+    tier: ResponsiveTier,
     pal: &Palette,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_theme: ThemeHandler,
@@ -92,7 +95,7 @@ pub fn settings_page(
 
     let theme_cards = div()
         .grid()
-        .grid_cols(3)
+        .grid_cols(if tier == ResponsiveTier::Narrow { 1 } else { 3 })
         .gap_3()
         .children(
             theme_options
@@ -205,48 +208,76 @@ pub fn settings_page(
         }
         SettingsConnection::Remote {
             server,
+            database,
+            database_details,
             on_switch_local,
             on_logout,
-        } => div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(pal.border_subtle)
-            .bg(pal.bg_sidebar)
-            .child(kv_row("目前模式", "連線模式", pal))
-            .child(kv_row("伺服器網址", server, pal))
-            .child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(pal.border_subtle)
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("settings-switch-local")
-                            .outline()
-                            .small()
-                            .icon(ui::icon(
-                                "icons/hard-drive.svg",
-                                px(14.),
-                                pal.text_secondary,
-                            ))
-                            .label("切換至本機資料夾模式")
-                            .on_click(move |event, window, cx| on_switch_local(event, window, cx)),
+        } => {
+            let has_details = !database_details.is_empty();
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(pal.border_subtle)
+                .bg(pal.bg_sidebar)
+                .child(kv_row("目前模式", "連線模式", pal))
+                .child(kv_row("伺服器網址", server, pal))
+                .child(kv_row(
+                    "資料庫",
+                    database.unwrap_or_else(|| "載入中…".to_owned()),
+                    pal,
+                ))
+                .when(has_details, |card| {
+                    card.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .pl_3()
+                            .border_l_2()
+                            .border_color(pal.border_subtle)
+                            .children(
+                                database_details
+                                    .into_iter()
+                                    .map(|(label, value)| kv_row(label, value, pal)),
+                            ),
                     )
-                    .child(
-                        Button::new("settings-logout")
-                            .danger()
-                            .small()
-                            .icon(ui::icon("icons/log-out.svg", px(14.), pal.text_on_accent))
-                            .label("登出")
-                            .on_click(move |event, window, cx| on_logout(event, window, cx)),
-                    ),
-            ),
+                })
+                .child(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(pal.border_subtle)
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-switch-local")
+                                .outline()
+                                .small()
+                                .icon(ui::icon(
+                                    "icons/hard-drive.svg",
+                                    px(14.),
+                                    pal.text_secondary,
+                                ))
+                                .label("切換至本機資料夾模式")
+                                .on_click(move |event, window, cx| {
+                                    on_switch_local(event, window, cx)
+                                }),
+                        )
+                        .child(
+                            Button::new("settings-logout")
+                                .danger()
+                                .small()
+                                .icon(ui::icon("icons/log-out.svg", px(14.), pal.text_on_accent))
+                                .label("登出")
+                                .on_click(move |event, window, cx| on_logout(event, window, cx)),
+                        ),
+                )
+        }
     };
 
     let shortcut_list = ui::shortcut_rows(is_remote);
@@ -291,6 +322,71 @@ pub fn settings_page(
         .child(kv_row("版本", env!("CARGO_PKG_VERSION"), pal))
         .child(kv_row("授權", env!("CARGO_PKG_LICENSE"), pal));
 
+    let appearance_section = div()
+        .id("settings-appearance")
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_title("外觀", pal))
+        .child(theme_cards);
+    let connection_section = div()
+        .id("settings-connection")
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_title("連線與資料", pal))
+        .child(connection_card);
+    let shortcuts_section = div()
+        .id("settings-shortcuts")
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_title("鍵盤快捷鍵", pal))
+        .child(shortcuts_card);
+    let about_section = div()
+        .id("settings-about")
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_title("關於", pal))
+        .child(about_card);
+
+    let wide = tier == ResponsiveTier::Wide;
+    let body = if wide {
+        div()
+            .grid()
+            .grid_cols(2)
+            .gap_6()
+            .items_start()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .min_w_0()
+                    .child(appearance_section)
+                    .child(connection_section)
+                    .child(about_section),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .min_w_0()
+                    .child(shortcuts_section),
+            )
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(appearance_section)
+            .child(connection_section)
+            .child(shortcuts_section)
+            .child(about_section)
+    };
+
     div()
         .flex()
         .flex_col()
@@ -302,11 +398,12 @@ pub fn settings_page(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p_6()
+                .when(tier == ResponsiveTier::Narrow, |s| s.p_4())
+                .when(tier != ResponsiveTier::Narrow, |s| s.p_6())
                 .child(
                     div()
                         .id("settings-page")
-                        .max_w(px(760.))
+                        .max_w(if wide { px(1280.) } else { px(760.) })
                         .mx_auto()
                         .flex()
                         .flex_col()
@@ -361,42 +458,7 @@ pub fn settings_page(
                                         .on_click(on_close),
                                 ),
                         )
-                        .child(
-                            div()
-                                .id("settings-appearance")
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(section_title("外觀", pal))
-                                .child(theme_cards),
-                        )
-                        .child(
-                            div()
-                                .id("settings-connection")
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(section_title("連線與資料", pal))
-                                .child(connection_card),
-                        )
-                        .child(
-                            div()
-                                .id("settings-shortcuts")
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(section_title("鍵盤快捷鍵", pal))
-                                .child(shortcuts_card),
-                        )
-                        .child(
-                            div()
-                                .id("settings-about")
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(section_title("關於", pal))
-                                .child(about_card),
-                        ),
+                        .child(body),
                 ),
         )
 }

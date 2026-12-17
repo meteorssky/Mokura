@@ -57,9 +57,9 @@ fn paths(owner: &Client) -> Vec<String> {
 #[test]
 fn t33_projects_and_groups() {
     let dir = TempDir::new();
-    let server = Server::start(config(&dir.0, ""));
+    let server = Server::start(config(&dir.0, "exclude_from_agents = [\"日記\"]\n"));
     write_config(&server, WITH_GROUPS);
-    let owner = server.writer();
+    let owner = server.client(&server.token("desktop", Kind::Device, Scope::Write));
     owner.create("Mokura/規格.md", "# 規格\n");
     owner.create("Lab/網路.md", "# 網路\n");
     owner.create("Net/路由.md", "---\nkb: mokura\n---\n# 路由\n");
@@ -89,23 +89,13 @@ fn t33_projects_and_groups() {
     assert_eq!(body["uncategorized"], 1);
     assert_eq!(body["warnings"], json!([]));
 
-    // 受限的 token：只看到自己的專案；同群組的其他專案不因群組而可見
-    let scoped = server.client(&server.token_for("lab", Kind::Agent, Scope::Read, &["homelab"]));
-    let limited = scoped.get("/api/v1/projects").expect(200);
-    assert_eq!(names(&limited["projects"], "name"), ["homelab"]);
-    assert_eq!(
-        limited["groups"],
-        json!([{ "name": "工作", "projects": ["homelab"] }])
-    );
-    assert_eq!(limited["uncategorized"], 0);
-    let visible: Vec<String> = names(&scoped.get("/api/v1/notes").expect(200)["notes"], "path");
-    assert_eq!(visible.len(), 2, "{visible:?}");
-    assert!(
-        visible
-            .iter()
-            .all(|p| p.starts_with("Lab/") || p.starts_with("Net/"))
-    );
-    scoped.get("/api/v1/notes/Mokura/規格.md").expect(404);
+    // 排除資料夾與私密筆記不進入任何 key 的專案路徑清單，warnings 也只給 Web 與裝置
+    let body_user = server
+        .client(&server.token("u-read", Kind::User, Scope::Read))
+        .get("/api/v1/projects")
+        .expect(200);
+    assert_eq!(project(&body_user, "日記")["paths"], json!([]));
+    assert_eq!(project(&body_user, "日記")["notes"], 0);
 
     // 刪掉 [groups]：專案與歸屬不變，只是沒有群組
     write_config(&server, WITH_GROUPS.split("[groups]").next().unwrap());
@@ -135,9 +125,10 @@ fn t33_projects_and_groups() {
     assert!(warnings.contains("生活"), "{warnings}");
     assert_eq!(project(&warned, "mokura")["group"], "工作");
     assert_eq!(project(&warned, "homelab")["notes"], 2);
-    // 提示只給使用者本人
+    // 提示只給 Web 與裝置 token，不給 API／MCP key
+    let user_key = server.client(&server.token("u-warn", Kind::User, Scope::Read));
     assert_eq!(
-        scoped.get("/api/v1/projects").expect(200)["warnings"],
+        user_key.get("/api/v1/projects").expect(200)["warnings"],
         json!([])
     );
     let agent = server.client(&server.token("bot", Kind::Agent, Scope::Read));

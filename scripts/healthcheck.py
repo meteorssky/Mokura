@@ -4,7 +4,7 @@
 有問題時逐行印出並以非零結束，可接到既有的通知管道，例如：
 
     MOKURA_URL=http://127.0.0.1:8787 MOKURA_TOKEN=... \
-      python3 healthcheck.py --data /var/lib/mokura --backups /var/backups/mokura || notify
+      python3 healthcheck.py --data /opt/mokura/data --backups /opt/mokura/backups || notify
 
 token 用唯讀的使用者 token。
 """

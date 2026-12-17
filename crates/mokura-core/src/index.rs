@@ -4,15 +4,17 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
+use crate::inventory::{self, Kind, Record, Stamp};
 use crate::markdown::NoteLink;
 use crate::query::{Document, linking_to, split_tags};
 pub use crate::query::{Filter, Row, modified};
 use crate::{NotePath, tokenize};
 
-/// 結構或切詞方式改變時加一，舊索引直接重建
-const VERSION: i64 = 2;
+/// 結構或切詞方式改變時加一，舊索引直接重建（之後由啟動比對補回）。
+/// 3：新增 `files` 檔案表（DL-111）。
+pub const VERSION: i64 = 3;
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -23,21 +25,26 @@ pub struct Index {
 
 impl Index {
     pub fn open(file: &Path) -> Result<Self> {
-        Self::init(Connection::open(file)?)
+        let db = Connection::open(file)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        Self::from_connection(db)
     }
 
     pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        let db = Connection::open_in_memory()?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        Self::from_connection(db)
     }
 
-    fn init(db: Connection) -> Result<Self> {
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+    /// 以已設定好選項的連線初始化索引結構（供服務端共用標準化開啟流程）
+    pub fn from_connection(db: Connection) -> Result<Self> {
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != VERSION {
             db.execute_batch(&format!(
                 "BEGIN;
                  DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS links; DROP TABLE IF EXISTS fts;
+                 DROP TABLE IF EXISTS files;
                  CREATE TABLE notes(
                      id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
                      hash TEXT NOT NULL, modified INTEGER NOT NULL, tags TEXT NOT NULL,
@@ -47,6 +54,9 @@ impl Index {
                  CREATE VIRTUAL TABLE fts USING fts5(
                      title, tags, body, uni, content='', contentless_delete=1,
                      tokenize='unicode61 remove_diacritics 0');
+                 CREATE TABLE files(
+                     path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+                     modified INTEGER NOT NULL, kind TEXT NOT NULL);
                  PRAGMA user_version = {VERSION};
                  COMMIT;"
             ))?;
@@ -130,9 +140,46 @@ impl Index {
 
     pub fn clear(&mut self) -> Result<()> {
         self.db.execute_batch(
-            "SAVEPOINT clear; DELETE FROM notes; DELETE FROM links;
+            "SAVEPOINT clear; DELETE FROM notes; DELETE FROM links; DELETE FROM files;
              INSERT INTO fts(fts) VALUES('delete-all'); RELEASE clear;",
         )
+    }
+
+    /// 寫入或更新一筆檔案紀錄（DL-111）
+    pub fn put_file(&mut self, record: &Record) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO files(path, sha256, size, modified, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                record.path,
+                record.sha256,
+                record.size,
+                record.modified,
+                record.kind.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_file(&mut self, path: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM files WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
+    /// 路徑 → 大小與修改時間，啟動比對用（DL-111）
+    pub fn file_stamps(&self) -> Result<HashMap<String, Stamp>> {
+        let mut statement = self.db.prepare("SELECT path, size, modified FROM files")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                Stamp {
+                    size: row.get(1)?,
+                    modified: row.get(2)?,
+                },
+            ))
+        })?;
+        rows.collect()
     }
 
     /// 路徑 → （hash、修改時間），啟動時比對用
@@ -140,6 +187,36 @@ impl Index {
         let mut statement = self.db.prepare("SELECT path, hash, modified FROM notes")?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
         rows.collect()
+    }
+
+    /// 讀出整個檔案表（DL-111）；唯讀連線也可用，供 `verify` 使用
+    pub fn read_files(connection: &Connection) -> Result<Vec<Record>> {
+        let mut statement = connection
+            .prepare("SELECT path, sha256, size, modified, kind FROM files ORDER BY path")?;
+        let rows = statement.query_map([], |row| {
+            let kind: String = row.get(4)?;
+            Ok(Record {
+                path: row.get(0)?,
+                sha256: row.get(1)?,
+                size: row.get(2)?,
+                modified: row.get(3)?,
+                kind: Kind::parse(&kind).unwrap_or(Kind::Other),
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 底層連線，供服務端做統一健康檢查
+    pub fn connection(&self) -> &Connection {
+        &self.db
+    }
+
+    /// 資料庫檔是否還能讀（實際讀取資料表首頁，不做全庫掃描）
+    pub fn ping(&self) -> Result<()> {
+        self.db
+            .query_row("SELECT * FROM notes LIMIT 1", [], |_| Ok(()))
+            .optional()?;
+        Ok(())
     }
 
     pub fn count(&self) -> Result<usize> {
@@ -150,10 +227,14 @@ impl Index {
     }
 
     /// 以修改時間與 hash 比對資料夾與索引，補上差異（IDX-02）。回傳內容有變的篇數。
+    /// 檔案表（DL-111）在同一個交易裡比對：大小與修改時間相同就不重算雜湊。
     pub fn sync(&mut self, root: &Path) -> std::io::Result<usize> {
         let vault = crate::vault::Vault::open(root)?;
         let notes = vault.notes()?;
         let mut stamps = self.stamps().map_err(std::io::Error::other)?;
+        // 雜湊在交易開始前算完，免得大檔案拖住寫入
+        let known = self.file_stamps().map_err(std::io::Error::other)?;
+        let (records, gone_files) = inventory::pending_changes(vault.root(), known)?;
         self.batch(|index| {
             let mut changed = 0;
             for file in &notes {
@@ -185,6 +266,12 @@ impl Index {
             for gone in stamps.keys() {
                 index.remove(gone)?;
                 changed += 1;
+            }
+            for record in &records {
+                index.put_file(record)?;
+            }
+            for gone in &gone_files {
+                index.remove_file(gone)?;
             }
             Ok(changed)
         })

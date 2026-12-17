@@ -1,5 +1,6 @@
-//! 服務端索引的唯一入口：PostgreSQL 全文索引（DBM-13..16、DL-055）。
-//! 永遠可由筆記重建，不存筆記本文。
+//! 服務端索引的唯一入口（DBM-13..16、DL-055、DL-079）。永遠可由筆記重建，不存筆記本文。
+//!
+//! 後端是 SQLite 時直接用 `mokura_core::index`（FTS5，桌面版同一套）；PostgreSQL 版如下：
 //!
 //! - `terms`：倒排表（詞、是否單字、筆記、加權次數），查詢與 BM25 排序靠它。
 //! - `segments`：詞的位置，只用來確認三個字以上的詞組真的相連。長筆記分段，
@@ -11,6 +12,8 @@ use std::io::Write as _;
 use std::path::Path;
 
 use mokura_core::hash::content_hash;
+use mokura_core::index::Index;
+use mokura_core::inventory::{self, Record};
 use mokura_core::query::{Document, fold_path, linking_to, split_tags};
 pub use mokura_core::query::{Filter, Row, modified};
 use mokura_core::tokenize::{self, Atom};
@@ -18,12 +21,15 @@ use mokura_core::{NotePath, markdown::NoteLink};
 use postgres::Transaction;
 use postgres::types::ToSql;
 
-use crate::db::{Db, Settings, migrate};
+use crate::db::{Database, Db, Settings, SqliteFile, migrate};
 use crate::error::Result;
 
 /// `search` schema。切詞方式或結構改變時在尾端新增一項（刪掉舊表重建），
 /// 內容由啟動時的比對補回。
-pub const SCHEMA: &[&str] = &["CREATE TABLE notes(
+///
+/// `files`：筆記庫內所有檔案的路徑、SHA-256、大小、修改時間與種類（DL-111）。
+pub const SCHEMA: &[&str] = &[
+    "CREATE TABLE notes(
         id bigserial PRIMARY KEY, path text COLLATE \"C\" NOT NULL UNIQUE,
         folded text COLLATE \"C\" NOT NULL, title text NOT NULL, hash text NOT NULL,
         modified bigint NOT NULL, tags text NOT NULL, tag_keys text[] NOT NULL,
@@ -40,7 +46,11 @@ pub const SCHEMA: &[&str] = &["CREATE TABLE notes(
      CREATE INDEX terms_note ON terms(note);
      CREATE TABLE segments(
         note bigint NOT NULL REFERENCES notes(id) ON DELETE CASCADE, seq int NOT NULL,
-        vec tsvector NOT NULL, PRIMARY KEY(note, seq));"];
+        vec tsvector NOT NULL, PRIMARY KEY(note, seq));",
+    "CREATE TABLE files(
+        path text COLLATE \"C\" PRIMARY KEY, sha256 text NOT NULL, size bigint NOT NULL,
+        modified bigint NOT NULL, kind text NOT NULL);",
+];
 
 /// 欄位權重（與 SQLite 版的 bm25 參數相同）
 const TITLE: f32 = 10.0;
@@ -237,6 +247,29 @@ fn delete(transaction: &mut Transaction<'_>, paths: &[String]) -> Result<()> {
     if !paths.is_empty() {
         transaction.execute("DELETE FROM notes WHERE path = ANY($1)", &[&paths])?;
     }
+    Ok(())
+}
+
+/// 檔案表的一筆紀錄（DL-111）
+fn put_file(transaction: &mut Transaction<'_>, record: &Record) -> Result<()> {
+    let kind = record.kind.as_str();
+    transaction.execute(
+        "INSERT INTO files(path, sha256, size, modified, kind) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (path) DO UPDATE SET sha256 = EXCLUDED.sha256, size = EXCLUDED.size,
+             modified = EXCLUDED.modified, kind = EXCLUDED.kind",
+        &[
+            &record.path,
+            &record.sha256,
+            &record.size,
+            &record.modified,
+            &kind,
+        ],
+    )?;
+    Ok(())
+}
+
+fn drop_file(transaction: &mut Transaction<'_>, path: &str) -> Result<()> {
+    transaction.execute("DELETE FROM files WHERE path = $1", &[&path])?;
     Ok(())
 }
 
@@ -589,11 +622,12 @@ impl Compiled {
     }
 }
 
-pub struct SearchIndex {
+/// PostgreSQL 版的索引
+pub struct PgIndex {
     pub(crate) db: Db,
 }
 
-impl SearchIndex {
+impl PgIndex {
     pub fn open(settings: &Settings) -> Result<Self> {
         let mut db = Db::open(settings, "search")?;
         migrate(&mut db, SCHEMA)?;
@@ -616,6 +650,11 @@ impl SearchIndex {
 
     /// 寫入完成事件（WRT-13）：依磁碟現況更新這些路徑；檔案不在就移出索引
     pub fn apply(&mut self, vault: &Path, paths: &[String]) -> Result<()> {
+        // 大檔案的雜湊在交易外算，免得拖住交易（DL-111）
+        let mut files = Vec::with_capacity(paths.len());
+        for relative in paths {
+            files.push((inventory::key(relative), inventory::probe(vault, relative)?));
+        }
         let mut transaction = self.db.client()?.transaction()?;
         let mut batch = Batch::default();
         let mut gone = Vec::new();
@@ -646,15 +685,24 @@ impl SearchIndex {
         }
         batch.flush(&mut transaction)?;
         delete(&mut transaction, &gone)?;
+        for (key, record) in &files {
+            match record {
+                Some(record) => put_file(&mut transaction, record)?,
+                None => drop_file(&mut transaction, key)?,
+            }
+        }
         transaction.commit()?;
         Ok(())
     }
 
     /// 以修改時間與 hash 比對筆記庫與索引，補上差異（IDX-02）。回傳內容有變的篇數。
+    /// 檔案表在同一個交易裡比對（DL-111）。
     pub fn sync(&mut self, root: &Path) -> Result<usize> {
         let vault = mokura_core::vault::Vault::open(root)?;
         let notes = vault.notes()?;
         let mut stamps = self.stamps()?;
+        // 檔案表的雜湊在交易開始前算完（DL-111）
+        let (records, gone_files) = inventory::pending_changes(vault.root(), self.file_stamps()?)?;
         let bulk = stamps.is_empty() && notes.len() > BULK_NOTES;
         let client = self.db.client()?;
         let mut transaction = client.transaction()?;
@@ -702,6 +750,12 @@ impl SearchIndex {
         let gone: Vec<String> = stamps.into_keys().collect();
         changed += gone.len();
         delete(&mut transaction, &gone)?;
+        for record in &records {
+            put_file(&mut transaction, record)?;
+        }
+        for gone in &gone_files {
+            drop_file(&mut transaction, gone)?;
+        }
         if bulk {
             transaction.batch_execute(
                 "ALTER TABLE terms ADD CONSTRAINT terms_pkey
@@ -733,7 +787,7 @@ impl SearchIndex {
     pub fn clear(&mut self) -> Result<()> {
         self.db
             .client()?
-            .batch_execute("TRUNCATE notes, links, terms, segments")?;
+            .batch_execute("TRUNCATE notes, links, terms, segments, files")?;
         Ok(())
     }
 
@@ -746,6 +800,24 @@ impl SearchIndex {
         Ok(rows
             .iter()
             .map(|row| (row.get(0), (row.get(1), row.get(2))))
+            .collect())
+    }
+
+    /// 路徑 → 大小與修改時間（檔案表，DL-111）
+    pub fn file_stamps(&mut self) -> Result<HashMap<String, inventory::Stamp>> {
+        let rows = self
+            .db
+            .client()?
+            .query("SELECT path, size, modified FROM files", &[])?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let stamp = inventory::Stamp {
+                    size: row.get(1),
+                    modified: row.get(2),
+                };
+                (row.get(0), stamp)
+            })
             .collect())
     }
 
@@ -818,24 +890,179 @@ impl SearchIndex {
     }
 }
 
+/// SQLite 索引檔名（放在 `data_dir`）。與 PostgreSQL 的 schema 同名；不用舊版的 `index.db`。
+pub const SQLITE_FILE: &str = "search.db";
+
+/// 服務端索引：依設定是 PostgreSQL 或 SQLite（DL-079）。兩者的查詢結果與篩選一致。
+// 整個服務只有一個，大小無妨
+#[allow(clippy::large_enum_variant)]
+pub enum SearchIndex {
+    Postgres(PgIndex),
+    Sqlite(SqliteFile<Index>),
+}
+
+impl SearchIndex {
+    /// 開啟並套用結構版本：PostgreSQL 跑遷移；SQLite 走標準化開啟，版本不符時清掉重建（之後由比對補回）
+    pub fn open(database: &Database) -> Result<Self> {
+        Ok(match database {
+            Database::Postgres(settings) => Self::Postgres(PgIndex::open(settings)?),
+            Database::Sqlite(dir) => Self::Sqlite(SqliteFile::open_with(
+                dir.join(SQLITE_FILE),
+                |connection| Ok(Index::from_connection(connection)?),
+            )?),
+        })
+    }
+
+    pub fn upsert(
+        &mut self,
+        path: &NotePath,
+        content: &str,
+        hash: &str,
+        modified: i64,
+    ) -> Result<()> {
+        match self {
+            Self::Postgres(index) => index.upsert(path, content, hash, modified),
+            Self::Sqlite(index) => Ok(index.upsert(path, content, hash, modified)?),
+        }
+    }
+
+    /// 寫入完成事件（WRT-13）：依磁碟現況更新這些路徑；檔案不在就移出索引
+    pub fn apply(&mut self, vault: &Path, paths: &[String]) -> Result<()> {
+        let index = match self {
+            Self::Postgres(index) => return index.apply(vault, paths),
+            Self::Sqlite(index) => index,
+        };
+        // 先讀檔、再在同一個交易裡更新，讀檔錯誤不會留下半套
+        let mut files = Vec::with_capacity(paths.len());
+        for relative in paths {
+            files.push((inventory::key(relative), inventory::probe(vault, relative)?));
+        }
+        let mut changes = Vec::new();
+        for relative in paths {
+            let Ok(path) = NotePath::parse(relative) else {
+                continue;
+            };
+            if !path.is_note() {
+                continue;
+            }
+            let content = match path.find(vault)? {
+                Some(file) if file.is_file() => {
+                    let bytes = std::fs::read(&file)?;
+                    let hash = content_hash(&bytes);
+                    String::from_utf8(bytes)
+                        .ok()
+                        .map(|content| (content, hash, modified(&file)))
+                }
+                _ => None,
+            };
+            changes.push((path, content));
+        }
+        index.batch(|index| {
+            for (path, content) in &changes {
+                match content {
+                    Some((content, hash, stamp)) => index.upsert(path, content, hash, *stamp)?,
+                    None => index.remove(path.as_str())?,
+                }
+            }
+            for (key, record) in &files {
+                match record {
+                    Some(record) => index.put_file(record)?,
+                    None => index.remove_file(key)?,
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// 以修改時間與 hash 比對筆記庫與索引，補上差異（IDX-02）。回傳內容有變的篇數。
+    pub fn sync(&mut self, root: &Path) -> Result<usize> {
+        match self {
+            Self::Postgres(index) => index.sync(root),
+            Self::Sqlite(index) => Ok(index.sync(root)?),
+        }
+    }
+
+    pub fn remove(&mut self, path: &str) -> Result<()> {
+        match self {
+            Self::Postgres(index) => index.remove(path),
+            Self::Sqlite(index) => Ok(index.remove(path)?),
+        }
+    }
+
+    pub fn clear(&mut self) -> Result<()> {
+        match self {
+            Self::Postgres(index) => index.clear(),
+            Self::Sqlite(index) => Ok(index.clear()?),
+        }
+    }
+
+    /// 路徑 → （hash、修改時間），啟動時比對用
+    pub fn stamps(&mut self) -> Result<HashMap<String, (String, i64)>> {
+        match self {
+            Self::Postgres(index) => index.stamps(),
+            Self::Sqlite(index) => Ok(index.stamps()?),
+        }
+    }
+
+    /// 標題與標籤的權重高於內文。`tag:名稱` 只留有該標籤的筆記（E17）。
+    pub fn search(&mut self, query: &str, filter: &Filter<'_>, limit: usize) -> Result<Vec<Row>> {
+        match self {
+            Self::Postgres(index) => index.search(query, filter, limit),
+            Self::Sqlite(index) => Ok(index.search(query, filter, limit)?),
+        }
+    }
+
+    /// 依路徑排序
+    pub fn list(&mut self, filter: &Filter<'_>) -> Result<Vec<Row>> {
+        match self {
+            Self::Postgres(index) => index.list(filter),
+            Self::Sqlite(index) => Ok(index.list(filter)?),
+        }
+    }
+
+    /// 連到 `target` 的筆記（F8）
+    pub fn backlinks(&mut self, target: &NotePath, filter: &Filter<'_>) -> Result<Vec<Row>> {
+        match self {
+            Self::Postgres(index) => index.backlinks(target, filter),
+            Self::Sqlite(index) => Ok(index.backlinks(target, filter)?),
+        }
+    }
+
+    /// 資料庫是否可用
+    pub fn ping(&mut self) -> Result<()> {
+        match self {
+            Self::Postgres(index) => index.ping(),
+            Self::Sqlite(index) => index.ping(index.connection(), "notes"),
+        }
+    }
+
+    pub fn count(&mut self) -> Result<usize> {
+        match self {
+            Self::Postgres(index) => index.count(),
+            Self::Sqlite(index) => Ok(index.count()?),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::testing::Schemas;
 
-    fn open() -> (Schemas, SearchIndex) {
+    fn open() -> (Schemas, PgIndex) {
         let schemas = Schemas::new();
-        let index = SearchIndex::open(&schemas.0).unwrap();
+        let index = PgIndex::open(&schemas.0).unwrap();
         (schemas, index)
     }
 
-    fn put(index: &mut SearchIndex, path: &str, content: &str, hash: &str) {
+    fn put(index: &mut PgIndex, path: &str, content: &str, hash: &str) {
         index
             .upsert(&NotePath::parse(path).unwrap(), content, hash, 100)
             .unwrap();
     }
 
-    fn rows(index: &mut SearchIndex, table: &str) -> i64 {
+    fn rows(index: &mut PgIndex, table: &str) -> i64 {
         index
             .db
             .client()
@@ -866,7 +1093,7 @@ mod tests {
         ("工作本.md", "伺服器與部署分開寫：伺服，器\n"),
     ];
 
-    fn both() -> (Schemas, SearchIndex, mokura_core::index::Index) {
+    fn both() -> (Schemas, PgIndex, mokura_core::index::Index) {
         let (schemas, mut pg) = open();
         let mut lite = mokura_core::index::Index::in_memory().unwrap();
         for (at, (path, content)) in SAMPLE.iter().enumerate() {
@@ -887,9 +1114,125 @@ mod tests {
         paths
     }
 
+    /// DL-079：SQLite 後端的服務端索引：比對、寫入完成事件、私密、反向連結、健康檢查。
+    /// DL-111：舊版 SQLite 索引（結構版本 2，沒有檔案表）啟動後自動重建，並補齊檔案表；
+    /// 之後寫入器的完成事件與改名也維護檔案表。
+    #[test]
+    fn dl111_old_sqlite_index_upgrades_and_backfills_files() {
+        let fixture = crate::db::testing::Fixture::with(crate::db::Backend::Sqlite);
+        let base = fixture.dir();
+        let vault = base.join("vault");
+        std::fs::create_dir_all(vault.join("attachments")).unwrap();
+        std::fs::write(vault.join("筆記.md"), "# 筆記\n內容\n").unwrap();
+        std::fs::write(vault.join("attachments/圖.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let data = base.join("data");
+        let count_files = |data: &Path| -> i64 {
+            let connection = rusqlite::Connection::open(data.join(SQLITE_FILE)).unwrap();
+            connection
+                .query_row("SELECT count(*) FROM files", [], |row| row.get(0))
+                .unwrap()
+        };
+        {
+            let mut index = SearchIndex::open(&Database::Sqlite(data.clone())).unwrap();
+            index.sync(&vault).unwrap();
+        }
+        assert_eq!(count_files(&data), 2);
+
+        // 模擬舊版：結構版本回到 2，檔案表不存在
+        {
+            let connection = rusqlite::Connection::open(data.join(SQLITE_FILE)).unwrap();
+            connection
+                .execute_batch("DROP TABLE files; PRAGMA user_version = 2;")
+                .unwrap();
+        }
+        let mut index = SearchIndex::open(&Database::Sqlite(data.clone())).unwrap();
+        assert_eq!(index.sync(&vault).unwrap(), 1, "舊索引重建後筆記要重新索引");
+        assert_eq!(count_files(&data), 2);
+
+        // 完成事件：新增附件、外部刪除筆記、改名
+        std::fs::write(vault.join("attachments/二.jpg"), b"\xff\xd8\xff").unwrap();
+        std::fs::remove_file(vault.join("筆記.md")).unwrap();
+        index
+            .apply(&vault, &["attachments/二.jpg".into(), "筆記.md".into()])
+            .unwrap();
+        assert_eq!(count_files(&data), 2);
+        index.clear().unwrap();
+        assert_eq!(count_files(&data), 0);
+        index.sync(&vault).unwrap();
+        assert_eq!(count_files(&data), 2);
+    }
+
+    #[test]
+    fn dl079_sqlite_index_apply_and_queries() {
+        let fixture = crate::db::testing::Fixture::with(crate::db::Backend::Sqlite);
+        let base = fixture.dir();
+        let vault = base.join("vault");
+        std::fs::create_dir_all(vault.join("工作")).unwrap();
+        let mut index = SearchIndex::open(&Database::Sqlite(base.join("data"))).unwrap();
+        assert!(base.join("data").join(SQLITE_FILE).is_file());
+        for (path, content) in SAMPLE {
+            let file = vault.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+        assert_eq!(index.sync(&vault).unwrap(), SAMPLE.len());
+        index.ping().unwrap();
+        let all = Filter {
+            include_hidden: true,
+            ..Filter::default()
+        };
+        assert_eq!(
+            paths(index.search("週報", &Filter::default(), 10).unwrap())[0],
+            "工作/週報.md"
+        );
+        // 私密筆記：agent 看不到
+        assert!(
+            !paths(index.search("資料", &Filter::default(), 10).unwrap())
+                .contains(&"私.md".to_owned())
+        );
+        assert!(paths(index.search("資料", &all, 10).unwrap()).contains(&"私.md".to_owned()));
+        let target = NotePath::parse("架構.md").unwrap();
+        assert_eq!(
+            sorted(paths(index.backlinks(&target, &all).unwrap())),
+            sorted(vec!["日記/秘密.md".into(), "工作/週報.md".into()])
+        );
+
+        // 寫入完成事件：改、刪、非筆記檔都依磁碟現況
+        std::fs::write(vault.join("雜記.md"), "改成鳳梨酥\n").unwrap();
+        std::fs::remove_file(vault.join("架構.md")).unwrap();
+        index
+            .apply(
+                &vault,
+                &[
+                    "雜記.md".into(),
+                    "架構.md".into(),
+                    "圖.png".into(),
+                    "../x.md".into(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            paths(index.search("鳳梨酥", &all, 10).unwrap()),
+            ["雜記.md"]
+        );
+        assert!(
+            index
+                .search("週報", &all, 10)
+                .unwrap()
+                .iter()
+                .all(|row| row.path != "雜記.md")
+        );
+        assert_eq!(index.count().unwrap(), SAMPLE.len() - 1);
+        index.clear().unwrap();
+        assert_eq!(index.count().unwrap(), 0);
+    }
+
     /// F2、F23、IDX-04、IDX-05、IDX-07：兩種引擎的命中集合、第一名與篩選結果一致。
     #[test]
     fn dbm14_same_results_as_sqlite() {
+        if crate::db::testing::skip_unless_postgres("dbm14_same_results_as_sqlite") {
+            return;
+        }
         let (_schemas, mut pg, lite) = both();
         let folders = vec!["projects/x".to_owned()];
         let work = vec!["工作".to_owned()];
@@ -971,6 +1314,9 @@ mod tests {
     /// IDX-05、IDX-06、IDX-07：列出與反向連結和 SQLite 版一致。
     #[test]
     fn dbm15_list_and_backlinks() {
+        if crate::db::testing::skip_unless_postgres("dbm15_list_and_backlinks") {
+            return;
+        }
         let (_schemas, mut pg, lite) = both();
         let excluded = vec!["日記".to_owned()];
         let folders = vec!["工作".to_owned()];
@@ -1019,6 +1365,9 @@ mod tests {
     /// 詞組要真的相連：雙字都在但分開的不算；很長的詞組切開比對。
     #[test]
     fn dbm14_phrases_must_be_contiguous() {
+        if crate::db::testing::skip_unless_postgres("dbm14_phrases_must_be_contiguous") {
+            return;
+        }
         let (_schemas, mut pg) = open();
         let long: String = (0..200)
             .map(|n| char::from_u32(0x4e00 + n * 7).unwrap())
@@ -1036,6 +1385,10 @@ mod tests {
     /// IDX-01、IDX-02：取代與移除後不留下舊資料；NUL 不會讓寫入失敗。
     #[test]
     fn dbm13_replace_and_remove_leave_nothing_behind() {
+        if crate::db::testing::skip_unless_postgres("dbm13_replace_and_remove_leave_nothing_behind")
+        {
+            return;
+        }
         let (_schemas, mut index) = open();
         put(
             &mut index,
@@ -1061,6 +1414,9 @@ mod tests {
     /// DL-055：超過 `tsvector` 位置上限的筆記分段寫入，重複字與超長英數字也寫得進去。
     #[test]
     fn dbm13_long_and_degenerate_notes() {
+        if crate::db::testing::skip_unless_postgres("dbm13_long_and_degenerate_notes") {
+            return;
+        }
         let (_schemas, mut index) = open();
         let prose: String = (0..120_000)
             .map(|n| char::from_u32(0x4e00 + (n * 7919) % 3000).unwrap())

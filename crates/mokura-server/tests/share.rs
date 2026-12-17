@@ -17,7 +17,7 @@ fn start(extra: &str) -> (TempDir, Server) {
 #[test]
 fn t28_share_exposes_only_that_note() {
     let (_dir, server) = start("");
-    let owner = server.writer();
+    let owner = server.client(&server.token("desktop", Kind::Device, Scope::Write));
     let png = |b: u8| vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, b];
     let upload = |bytes: u8| {
         owner
@@ -116,7 +116,7 @@ fn t28_share_exposes_only_that_note() {
 #[test]
 fn t20_rename_updates_links_in_one_commit() {
     let (_dir, server) = start("");
-    let owner = server.writer();
+    let owner = server.client(&server.token("desktop", Kind::Device, Scope::Write));
     owner.create("甲/舊.md", "[鄰](鄰.md)\r\n");
     owner.create(
         "甲/鄰.md",
@@ -207,7 +207,7 @@ fn dist01_serves_desktop_release() {
     std::fs::create_dir_all(&release).unwrap();
     let path = release.to_string_lossy().replace('\\', "/");
     let server = Server::start(config(&dir.0, &format!("release_dir = \"{path}\"\n")));
-    let client = server.writer();
+    let client = server.client(&server.token("desktop", Kind::Device, Scope::Write));
     client.get("/api/v1/desktop").expect(404);
     std::fs::write(
         release.join("release.toml"),
@@ -246,18 +246,20 @@ fn dist01_serves_desktop_release() {
     let agent = server.client(&server.token("dl-agent", Kind::Agent, Scope::Read));
     agent.get("/api/v1/desktop").expect(403);
     agent.get("/api/v1/desktop/download").expect(403);
-    let limited_user = server.writer_named("dl-limit");
+    let user_key = server.client(&server.token("dl-user", Kind::User, Scope::Read));
+    user_key.get("/api/v1/desktop").expect(403);
+    let limited_dev = server.client(&server.token("dl-limit", Kind::Device, Scope::Write));
     for _ in 0..6 {
-        assert_eq!(limited_user.get("/api/v1/desktop/download").status, 200);
+        assert_eq!(limited_dev.get("/api/v1/desktop/download").status, 200);
     }
-    assert_eq!(limited_user.get("/api/v1/desktop/download").status, 429);
+    assert_eq!(limited_dev.get("/api/v1/desktop/download").status, 429);
 }
 
 /// L5：分享頁面未認證端點應受 requests_per_minute 速率限制。
 #[test]
 fn l5_share_endpoint_is_rate_limited() {
     let (_dir, server) = start("[limits]\nrequests_per_minute = 3\n");
-    let owner = server.writer();
+    let owner = server.client(&server.token("desktop", Kind::Device, Scope::Write));
     owner.create("限流.md", "hi\n");
     let url = owner
         .post("/api/v1/shares", json!({"path": "限流.md"}))

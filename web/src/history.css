@@ -1,0 +1,210 @@
+/* 歷程置中模態對話框 */
+dialog.history-dialog {
+  width: min(1100px, 95vw);
+  max-width: min(1100px, 95vw);
+  height: min(85vh, 85dvh);
+  max-height: calc(100dvh - 1.5rem);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.history-head-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.history-head-icon {
+  color: var(--text-secondary);
+}
+
+.history-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-draft-banner {
+  margin: 0;
+  padding: 8px var(--space-4);
+  background: var(--status-dirty-bg);
+  color: var(--status-dirty-fg);
+  border-bottom: 1px solid var(--status-dirty-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  flex-shrink: 0;
+}
+
+.history-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.history-body.is-single {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.history-list-pane {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.history-list-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.history-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.history-row {
+  transition: border-color var(--duration) var(--ease), background-color var(--duration) var(--ease);
+}
+
+.history-row.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.history-row-main {
+  cursor: pointer;
+}
+
+.history-commit {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.history-detail-pane {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-surface);
+}
+
+.history-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.history-detail-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.history-detail-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.history-dialog .diff,
+.history-version-view {
+  flex: 1;
+  min-height: 180px;
+  max-height: none;
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.history-version-view .cm-editor {
+  min-height: 100%;
+}
+
+@media (max-width: 900px) {
+  .history-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(140px, 38%) minmax(0, 1fr);
+  }
+
+  .history-list-pane {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .history-detail-pane {
+    padding: var(--space-3);
+  }
+
+  .history-dialog .cm-mergeViewEditor {
+    flex: none;
+    width: 100%;
+  }
+
+  .history-dialog .cm-mergeSpacer {
+    display: none !important;
+  }
+}
+
+@media (max-width: 640px) {
+  dialog.history-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .history-head {
+    padding: var(--space-2) var(--space-3);
+  }
+}

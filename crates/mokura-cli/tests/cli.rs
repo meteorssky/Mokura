@@ -21,15 +21,14 @@ fn setup(name: &str) -> Env {
     std::fs::create_dir_all(&dir).unwrap();
     let data = dir.join("data").to_string_lossy().replace('\\', "/");
     let mut config = Config::parse(&format!("data_dir = \"{data}\"")).unwrap();
-    config.database = Some(mokura_server::db::testing::for_directory(&dir).into());
+    config.database = Some(mokura_server::db::testing::database(&dir));
     let app = App::open(config).unwrap();
     let token = lock(&app.state)
         .issue(&NewToken {
             label: "cli".into(),
             kind: Kind::User,
-            scope: Scope::Admin,
+            scope: Scope::Write,
             days: Some(1),
-            collections: Vec::new(),
         })
         .unwrap()
         .0;
@@ -169,12 +168,36 @@ fn t32_commands_succeed_and_fail_as_documented() {
     assert_eq!(versions.len(), 4);
     let newest = versions[0]["commit"].as_str().unwrap();
     let oldest = versions[3]["commit"].as_str().unwrap();
+    // DL-093：user key 拿不到舊版本內容與差異、也不能還原（退出碼 5）；device token 才行
+    env.fails(&["diff", "工作/週報.md", oldest, newest], "", 5);
+    env.fails(&["restore", "工作/週報.md", oldest], "", 5);
+    let device_token = lock(&env.app.state)
+        .issue(&NewToken {
+            label: "cli-device".into(),
+            kind: Kind::Device,
+            scope: Scope::Write,
+            days: Some(1),
+        })
+        .unwrap()
+        .0;
+    let diff_out = env
+        .command(&["diff", "工作/週報.md", oldest, newest])
+        .env("MOKURA_TOKEN", &device_token)
+        .output()
+        .unwrap();
+    assert!(diff_out.status.success());
     assert!(
-        env.ok(&["diff", "工作/週報.md", oldest, newest], "")
+        String::from_utf8(diff_out.stdout)
+            .unwrap()
             .contains("+覆寫後")
     );
     assert!(env.ok(&["log", "工作/週報.md"], "").contains("api:cli"));
-    env.ok(&["restore", "工作/週報.md", oldest], "");
+    let restore_out = env
+        .command(&["restore", "工作/週報.md", oldest])
+        .env("MOKURA_TOKEN", &device_token)
+        .output()
+        .unwrap();
+    assert!(restore_out.status.success());
     assert!(env.file("工作/週報.md").starts_with("# 週報"));
 
     env.ok(&["new", "索引.md"], "[週](工作/週報.md)\n");
@@ -213,22 +236,30 @@ fn t32_commands_succeed_and_fail_as_documented() {
     // 第一個是前面改名時更新過、之後目標又被刪掉的連結
     assert_eq!(targets, ["歸檔/週報.md", "不存在", "沒有.md"]);
 
-    let token = env.ok(
-        &[
-            "token", "create", "cron", "--kind", "user", "--scope", "read",
-        ],
-        "",
+    // token 子指令已移除；說明指向 Web 設定頁與服務端主機指令
+    env.fails(&["token", "list"], "", 2);
+    let help = env.ok(&["--help"], "");
+    assert!(
+        help.contains("Web 設定頁") && help.contains("mokura-server token"),
+        "{help}"
     );
-    assert!(token.starts_with("mok_"));
-    assert!(env.ok(&["token", "list"], "").contains("cron"));
+
+    let readonly = lock(&env.app.state)
+        .issue(&NewToken {
+            label: "cli-read".into(),
+            kind: Kind::User,
+            scope: Scope::Read,
+            days: Some(1),
+        })
+        .unwrap()
+        .0;
     let output = env
         .command(&["new", "x.md"])
-        .env("MOKURA_TOKEN", token.trim())
+        .env("MOKURA_TOKEN", readonly)
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(5));
-    env.ok(&["token", "revoke", "cron"], "");
     assert!(env.ok(&["status"], "").contains("索引筆數"));
     env.fails(&["nonsense"], "", 2);
 

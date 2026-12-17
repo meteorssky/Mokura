@@ -105,7 +105,9 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description 限定資料夾前綴（依實際路徑篩選，例如 "_agent_inbox" 或 "工作"） */
                     folder?: string;
+                    /** @description 限定知識庫（依 .mokura/collections.toml 的資料夾對應或筆記 front matter `kb` 篩選；注意 agent 新增的筆記預設不含 `kb` 欄位，未放在知識庫資料夾內時不會出現在 collection 篩選中，改用 folder 即可） */
                     collection?: string;
                     since?: number;
                 };
@@ -138,7 +140,10 @@ export interface paths {
             };
         };
         put?: never;
-        /** 建立筆記 */
+        /**
+         * 建立筆記
+         * @description 受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。
+         */
         post: {
             parameters: {
                 query?: never;
@@ -172,6 +177,17 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Written"];
+                    };
+                };
+                /** @description 超過每分鐘請求或 agent 每小時寫入配額上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 /** @description 錯誤 */
@@ -232,7 +248,10 @@ export interface paths {
                 };
             };
         };
-        /** 更新；必須帶 base_hash */
+        /**
+         * 更新；必須帶 base_hash
+         * @description 受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。
+         */
         put: {
             parameters: {
                 query?: never;
@@ -263,6 +282,17 @@ export interface paths {
                         "application/json": components["schemas"]["Written"];
                     };
                 };
+                /** @description 超過每分鐘請求或 agent 每小時寫入配額上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description 錯誤 */
                 default: {
                     headers: {
@@ -275,7 +305,7 @@ export interface paths {
             };
         };
         post?: never;
-        /** 刪除（可從歷程還原） */
+        /** 刪除（可從最近刪除還原）；唯讀 key 回 403；agent 類 key 須帶 base_hash 否則回 400，hash 不符回 409；私密與排除資料夾的筆記回 404 */
         delete: {
             parameters: {
                 query?: {
@@ -324,7 +354,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 追加到檔尾或章節末尾 */
+        /**
+         * 追加到檔尾或章節末尾
+         * @description 受 agent 每小時寫入配額限制（預設 300 筆；dry_run、user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。
+         */
         post: {
             parameters: {
                 query?: never;
@@ -352,6 +385,17 @@ export interface paths {
                         "application/json": components["schemas"]["Written"];
                     };
                 };
+                /** @description 超過每分鐘請求或 agent 每小時寫入配額上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 /** @description 錯誤 */
                 default: {
                     headers: {
@@ -369,6 +413,403 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出資料夾（含空目錄；私密與排除資料夾對所有 key 視為不存在） */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            folders: string[];
+                        };
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /**
+         * 建立資料夾（放入 .gitkeep 並 commit；僅 Web 會話與非 agent 可寫 key）
+         * @description 受寫入限流管制；超限回 429 與 Retry-After 標頭。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        path: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Written"];
+                    };
+                };
+                /** @description 超過每分鐘請求或寫入配額上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出存在且目前看得到的釘選，依釘選時間排列（私密與排除項目對 key 視為不存在） */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pins: components["schemas"]["PinItem"][];
+                        };
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** 新增釘選（重複為冪等，上限 50；僅 Web 會話與非 agent 可寫 key） */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        path: string;
+                        kind: components["schemas"]["PinKind"];
+                    };
+                };
+            };
+            responses: {
+                /** @description OK（已存在，冪等回傳） */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinWriteResult"];
+                    };
+                };
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinWriteResult"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        /** 取消釘選（僅 Web 會話與非 agent 可寫 key） */
+        delete: {
+            parameters: {
+                query: {
+                    path: string;
+                    kind: components["schemas"]["PinKind"];
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinDeleteResult"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/journal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 依日期與時間倒序列出短記錄 */
+        get: {
+            parameters: {
+                query?: {
+                    before?: string;
+                    before_time?: string;
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JournalPage"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** 新增一則短記錄（要求 Idempotency-Key；僅 Web 會話與非 agent 可寫 key） */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        date: string;
+                        time: string;
+                        content: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JournalWriteResult"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/journal/{date}/{time}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 刪除單則短記錄（必須帶整檔 base_hash；刪到無區塊時保留檔案） */
+        delete: {
+            parameters: {
+                query: {
+                    base_hash: string;
+                };
+                header?: never;
+                path: {
+                    date: string;
+                    time: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JournalDeleteResult"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /** 修改單則短記錄（必須帶整檔 base_hash） */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    date: string;
+                    time: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        content: string;
+                        base_hash: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JournalWriteResult"];
+                    };
+                };
+                /** @description 錯誤 */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        trace?: never;
+    };
     "/move": {
         parameters: {
             query?: never;
@@ -378,7 +819,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 改名或移動 */
+        /**
+         * 改名或移動
+         * @description 改名與移動不計入 agent 每小時寫入配額（仍受一般請求頻率上限限制）。
+         */
         post: {
             parameters: {
                 query?: never;
@@ -405,6 +849,17 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Written"];
+                    };
+                };
+                /** @description 超過每分鐘請求上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 /** @description 錯誤 */
@@ -534,6 +989,7 @@ export interface paths {
             parameters: {
                 query: {
                     q: string;
+                    /** @description 限定知識庫（依 .mokura/collections.toml 的資料夾對應或筆記 front matter `kb` 篩選；agent 新增的筆記預設不含 `kb` 欄位） */
                     collection?: string;
                     limit?: number;
                 };
@@ -931,7 +1387,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 上傳附件 */
+        /**
+         * 上傳附件
+         * @description 受 agent 每小時寫入配額限制（預設 300 筆；user 類 key 與 Web 會話不計）。超限回 429 與 Retry-After 標頭。
+         */
         post: {
             parameters: {
                 query: {
@@ -954,6 +1413,17 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Written"];
+                    };
+                };
+                /** @description 超過每分鐘請求或 agent 每小時寫入配額上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 /** @description 錯誤 */
@@ -1060,7 +1530,10 @@ export interface paths {
             };
         };
         put?: never;
-        /** 提出新筆記或修改 */
+        /**
+         * 提出新筆記或修改
+         * @description 受每小時寫入／提案配額限制（預設 300 筆，agent 類 key 與其他寫入共用計數）。超限回 429 與 Retry-After 標頭。
+         */
         post: {
             parameters: {
                 query?: never;
@@ -1095,6 +1568,17 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Written"];
+                    };
+                };
+                /** @description 超過每分鐘請求或每小時寫入／提案配額上限 */
+                429: {
+                    headers: {
+                        /** @description 建議等候秒數 */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 /** @description 錯誤 */
@@ -1272,9 +1756,8 @@ export interface paths {
                         /** @enum {unknown} */
                         kind: "user" | "agent" | "device";
                         /** @enum {unknown} */
-                        scope: "read" | "inbox" | "write";
+                        scope: "read" | "write";
                         days?: number;
-                        collections?: string[];
                     };
                 };
             };
@@ -1705,7 +2188,7 @@ export interface components {
         Error: {
             error: {
                 /** @enum {string} */
-                code: "invalid_request" | "invalid_name" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "already_exists" | "conflict" | "too_large" | "rate_limited" | "client_outdated" | "unsupported" | "internal";
+                code: "invalid_request" | "invalid_name" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "already_exists" | "conflict" | "too_large" | "unprocessable" | "rate_limited" | "client_outdated" | "unsupported" | "internal";
                 message: string;
                 hint: string;
                 current_hash?: string;
@@ -1744,6 +2227,48 @@ export interface components {
             conflict_of?: string;
             snippet: string;
             score: number;
+        };
+        JournalEntry: {
+            date: string;
+            time: string;
+            path: string;
+            content: string;
+            html: string;
+            hash: string;
+        };
+        JournalPage: {
+            entries: components["schemas"]["JournalEntry"][];
+            has_more: boolean;
+            next_before: string | null;
+            next_before_time: string | null;
+        };
+        JournalWriteResult: {
+            entry: components["schemas"]["JournalEntry"];
+            commit?: string;
+        };
+        JournalDeleteResult: {
+            path: string;
+            hash: string;
+            commit?: string;
+        };
+        /** @enum {string} */
+        PinKind: "note" | "folder";
+        PinItem: {
+            path: string;
+            kind: components["schemas"]["PinKind"];
+            /** Format: int64 */
+            pinned_at: number;
+        };
+        PinWriteResult: {
+            pin: components["schemas"]["PinItem"];
+            changed: boolean;
+            commit?: string;
+        };
+        PinDeleteResult: {
+            path: string;
+            kind: components["schemas"]["PinKind"];
+            changed: boolean;
+            commit?: string;
         };
         Written: {
             path: string;
@@ -1806,28 +2331,53 @@ export interface components {
             /** @enum {unknown} */
             kind: "user" | "agent" | "device";
             /** @enum {unknown} */
-            scope: "read" | "inbox" | "write" | "admin";
-            collections: string[];
+            scope: "read" | "write";
             created: number;
             expires: number;
             last_used: number | null;
             revoked: number | null;
+            /** @description agent 類 key 的本小時寫入配額使用量（僅 Web 會話列表回傳） */
+            quota?: {
+                used: number;
+                limit: number;
+            } | null;
         };
         Principal: {
             id: string;
             label: string;
             kind: string;
-            scope: string;
-            collections: string[];
+            /** @enum {unknown} */
+            scope: "read" | "write";
         };
         Capabilities: {
             version: string;
             api: string;
             min_client: string;
             features: string[];
+            entrypoints: {
+                rest: {
+                    base: string;
+                    description: string;
+                    features: string[];
+                };
+                mcp: {
+                    base: string;
+                    description: string;
+                    tools: {
+                        read: string[];
+                        write: string[];
+                    };
+                };
+                hackmd: {
+                    base: string;
+                    description: string;
+                    features: string[];
+                };
+            };
             limits: {
                 note_bytes: number;
                 attachment_bytes: number;
+                agent_writes_per_hour: number;
             };
             token: components["schemas"]["Principal"];
         };
@@ -1838,6 +2388,21 @@ export interface components {
             unpushed_commits: number;
             index_pending: boolean;
             push: Record<string, never> | null;
+            /** @enum {string|null} */
+            database: "postgres" | "sqlite" | null;
+            database_config: null | {
+                /** @enum {string} */
+                backend: "postgres" | "sqlite";
+                host: string | null;
+                port: number | null;
+                database: string | null;
+                user: string | null;
+                tls: string | null;
+                ca_file: string | null;
+                schema_prefix: string | null;
+                data_dir: string | null;
+                password_source: string;
+            };
         };
         Share: {
             id: string;

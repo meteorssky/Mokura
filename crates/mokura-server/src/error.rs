@@ -1,5 +1,7 @@
 //! 統一錯誤格式（SRV-04、F13）：穩定代碼、訊息、下一步提示。REST、MCP、CLI 共用。
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -14,6 +16,7 @@ pub enum Code {
     AlreadyExists,
     Conflict,
     TooLarge,
+    Unprocessable,
     RateLimited,
     ClientOutdated,
     Unsupported,
@@ -21,7 +24,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::InvalidRequest,
         Self::InvalidName,
         Self::Unauthorized,
@@ -31,6 +34,7 @@ impl Code {
         Self::AlreadyExists,
         Self::Conflict,
         Self::TooLarge,
+        Self::Unprocessable,
         Self::RateLimited,
         Self::ClientOutdated,
         Self::Unsupported,
@@ -46,6 +50,7 @@ impl Code {
             Self::MethodNotAllowed => 405,
             Self::AlreadyExists | Self::Conflict => 409,
             Self::TooLarge => 413,
+            Self::Unprocessable => 422,
             Self::ClientOutdated => 426,
             Self::RateLimited => 429,
             Self::Unsupported => 501,
@@ -61,13 +66,16 @@ impl Code {
             }
             Self::Unauthorized => "帶上有效的 token（Authorization: Bearer）。",
             Self::Forbidden => {
-                "這個 token 沒有此權限；agent 只能提出提案（propose_note、propose_edit）。"
+                "這個 token 沒有此權限；請確認範圍（read／write）與來源（token 管理限 Web 登入；刪除須為可寫 key）。"
             }
             Self::NotFound => "先用列出或搜尋確認路徑。",
             Self::MethodNotAllowed => "查看 /api/v1/openapi.json 中這個路徑支援的方法。",
             Self::AlreadyExists => "換一個名稱（不分大小寫），或改用更新。",
             Self::Conflict => "重新讀取取得目前內容與 hash，合併後再送出。",
             Self::TooLarge => "拆成較小的檔案。",
+            Self::Unprocessable => {
+                "檢查請求內容格式（如短記錄不可空白、不可含分界行、code fence 須閉合，或冪等鍵不可用於不同內容）。"
+            }
             Self::RateLimited => "等候 retry_after 秒後再試。",
             Self::ClientOutdated => "更新客戶端到能力清單要求的版本。",
             Self::Unsupported => "這個操作沒有提供。",
@@ -80,7 +88,7 @@ impl Code {
 pub struct Error {
     pub code: Code,
     pub message: String,
-    pub hint: &'static str,
+    pub hint: Cow<'static, str>,
     /// 衝突時：伺服器目前的 hash
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_hash: Option<String>,
@@ -98,11 +106,16 @@ impl Error {
         Self {
             code,
             message: message.into(),
-            hint: code.hint(),
+            hint: Cow::Borrowed(code.hint()),
             current_hash: None,
             current_content: None,
             retry_after: None,
         }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<Cow<'static, str>>) -> Self {
+        self.hint = hint.into();
+        self
     }
 
     pub fn not_found() -> Self {
@@ -155,6 +168,20 @@ impl From<mokura_core::vault::VaultError> for Error {
             V::AlreadyExists => Self::new(Code::AlreadyExists, error.to_string()),
             V::OutsideVault => Self::new(Code::InvalidName, error.to_string()),
             V::Io(error) => Self::internal(error),
+        }
+    }
+}
+
+impl From<mokura_core::memo::MemoError> for Error {
+    fn from(error: mokura_core::memo::MemoError) -> Self {
+        use mokura_core::memo::MemoError as M;
+        match error {
+            M::EmptyContent | M::ContainsDelimiter | M::UnclosedCodeFence => {
+                Self::new(Code::Unprocessable, error.to_string())
+            }
+            M::InvalidDate | M::InvalidTime => Self::invalid(error.to_string()),
+            M::BlockNotFound => Self::new(Code::NotFound, error.to_string()),
+            M::DuplicateBlockTime | M::DayFull => Self::new(Code::Conflict, error.to_string()),
         }
     }
 }

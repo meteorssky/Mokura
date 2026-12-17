@@ -32,7 +32,7 @@ impl Server {
         ));
         let data = dir.join("data").to_string_lossy().replace('\\', "/");
         let mut config = Config::parse(&format!("data_dir = \"{data}\"")).unwrap();
-        config.database = Some(mokura_server::db::testing::for_directory(&dir).into());
+        config.database = Some(mokura_server::db::testing::database(&dir));
         let app = App::open(config).unwrap();
         std::fs::write(app.store.vault().join("a.md"), "alpha\r\n").unwrap();
         std::fs::create_dir_all(app.store.vault().join("sub")).unwrap();
@@ -70,7 +70,6 @@ impl Server {
                 kind,
                 scope,
                 days: None,
-                collections: Vec::new(),
             })
             .unwrap()
             .0
@@ -276,7 +275,7 @@ fn t19_proposals(cx: &mut TestAppContext) {
     let (view, cx) = open(&server, cx);
     let agent = Client::new(
         &server.url,
-        &server.token("bot", Kind::Agent, Scope::Inbox),
+        &server.token("bot", Kind::Agent, Scope::Write),
         "test/0.1.0",
     );
     let propose = |content: &str| {

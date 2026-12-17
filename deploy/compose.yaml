@@ -1,10 +1,13 @@
-# Mokura 服務端。資料庫使用既有的 PostgreSQL 相容資料庫，這裡不另起資料庫容器。
+# Mokura 服務端。資料庫可選既有的 AlloyDB Omni／PostgreSQL（預設）或內嵌 SQLite。
 #
 # 準備（在 deploy/ 底下）：
-#   config/mokura.toml   data_dir = "/data"、listen = "0.0.0.0:8787"、allow_all_interfaces = true，
-#                        [database] password_file = "/run/secrets/db-password"
-#   db-password          資料庫密碼一行；容器內以 uid 10001 讀取：
-#                        sudo chown 10001 db-password && sudo chmod 400 db-password
+#   config/mokura.toml   data_dir = "/data"、listen = "0.0.0.0:8787"、allow_all_interfaces = true
+#   資料庫設定可用 TOML 的 [database]，或省略 [database] 改用下方 MOKURA_DB_* 環境變數（空字串視為未設定）：
+#   - 使用 PostgreSQL 時：在 [database] 設 password_file = "/run/secrets/db-password"（或環境變數 MOKURA_DB_PASSWORD），
+#                        若使用 secret 檔，請準備 db-password：sudo chown 10001 db-password && sudo chmod 400 db-password
+#   - 使用 SQLite 時：    設 [database] backend = "sqlite" 或環境變數 MOKURA_DB_BACKEND=sqlite
+#                        （資料存於 mokura-data 卷的 /data；若不需 PostgreSQL 密碼，可移除 secrets 掛載或留空白 db-password 檔）。
+#   可用 `docker compose exec mokura mokura-server -c /etc/mokura/mokura.toml config show` 確認生效值與來源。
 #   MOKURA_BIND=<區網位址> docker compose up -d --build
 services:
   mokura:
@@ -17,7 +20,16 @@ services:
     stop_grace_period: 60s
     # 只開在指定的監聽位址
     ports:
-      - "${MOKURA_BIND:?請指定要監聽的 IP 位址}:8787:8787"
+      - "${MOKURA_BIND:?請指定要監聽的區網位址}:8787:8787"
+    environment:
+      MOKURA_DB_BACKEND: ${MOKURA_DB_BACKEND:-}
+      MOKURA_DB_HOST: ${MOKURA_DB_HOST:-}
+      MOKURA_DB_PORT: ${MOKURA_DB_PORT:-}
+      MOKURA_DB_NAME: ${MOKURA_DB_NAME:-}
+      MOKURA_DB_USER: ${MOKURA_DB_USER:-}
+      MOKURA_DB_TLS: ${MOKURA_DB_TLS:-}
+      MOKURA_DB_CA_FILE: ${MOKURA_DB_CA_FILE:-}
+      MOKURA_DB_PASSWORD: ${MOKURA_DB_PASSWORD:-}
     volumes:
       - ${MOKURA_CONFIG_DIR:-./config}:/etc/mokura:ro
       - mokura-data:/data

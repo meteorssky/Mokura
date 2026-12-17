@@ -62,4 +62,20 @@ describe("buildPaletteGroups", () => {
     expect(groups.contentHits).toEqual([]);
     expect(groups.commands.map((c) => c.title)).toEqual(["設定"]);
   });
+
+  it("保留停用指令的 disabled 旗標", () => {
+    const options = makeOptions([]);
+    options.commands.push({
+      id: "history",
+      label: "查看筆記歷程",
+      detail: "需先開啟筆記",
+      icon: "history",
+      disabled: true,
+      run: () => {},
+    });
+    const groups = buildPaletteGroups(">歷程", options, []);
+    expect(groups.commands).toHaveLength(1);
+    expect(groups.commands[0]!.disabled).toBe(true);
+    expect(groups.commands[0]!.meta).toBe("需先開啟筆記");
+  });
 });

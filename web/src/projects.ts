@@ -63,6 +63,40 @@ export function inScope(path: string, filter: ReturnType<typeof scopePaths>): bo
   return "only" in filter ? filter.only.has(path) : !filter.except.has(path);
 }
 
+const foldPath = (path: string) => path.normalize("NFC").toLowerCase();
+
+function isUnderFolder(path: string, folder: string): boolean {
+  const f = foldPath(folder.replaceAll("\\", "/").replace(/^\/+|\/+$/g, ""));
+  if (!f) return false;
+  const p = foldPath(path);
+  return p === f || p.startsWith(f + "/");
+}
+
+/** 依專案範圍篩選空目錄與資料夾：保留含可見筆記的資料夾，以及資料夾規則命中目前範圍的空目錄 */
+export function filterScopeFolders(
+  folders: readonly string[],
+  shownNotes: readonly Summary[],
+  scope: Scope,
+  data: Projects | null,
+): string[] {
+  if (!data || scope.kind === "all") return [...folders];
+  const hasShownNote = (dir: string) => {
+    const prefix = dir + "/";
+    return shownNotes.some((n) => n.path.startsWith(prefix));
+  };
+  if (scope.kind === "project") {
+    const ruleFolders = data.projects.find((p) => p.name === scope.name)?.folders ?? [];
+    return folders.filter((dir) => ruleFolders.some((f) => isUnderFolder(dir, f)) || hasShownNote(dir));
+  }
+  if (scope.kind === "group") {
+    const names = new Set(data.groups.find((g) => g.name === scope.name)?.projects ?? []);
+    const ruleFolders = data.projects.filter((p) => names.has(p.name)).flatMap((p) => p.folders);
+    return folders.filter((dir) => ruleFolders.some((f) => isUnderFolder(dir, f)) || hasShownNote(dir));
+  }
+  const claimed = data.projects.flatMap((p) => p.folders);
+  return folders.filter((dir) => !claimed.some((f) => isUnderFolder(dir, f)) || hasShownNote(dir));
+}
+
 export function scopeLabel(scope: Scope): string {
   switch (scope.kind) {
     case "all":
@@ -153,6 +187,10 @@ export class ProjectScope {
   filter(notes: Summary[]): Summary[] {
     const filter = scopePaths(this.scope, this.data);
     return filter ? notes.filter((note) => inScope(note.path, filter)) : notes;
+  }
+
+  filterFolders(folders: string[], shownNotes: Summary[]): string[] {
+    return filterScopeFolders(folders, shownNotes, this.scope, this.data);
   }
 
   /** 全文搜尋只回傳目前範圍內的筆記 */

@@ -126,7 +126,11 @@ fn n1_external_edit_is_recorded_before_overwrite() {
 #[test]
 fn wrt08_wrt09_rename_history_delete_restore() {
     let (_dir, server) = start();
-    let client = server.writer();
+    let client = server.client(&server.token(
+        "desktop",
+        mokura_server::state::Kind::Device,
+        mokura_server::state::Scope::Write,
+    ));
     let original = "\u{feff}# 標題\r\n內容很長，改名偵測需要一些文字。\r\n第二段。\r\n";
     let first = client.create("舊名.md", original);
     let first_commit = server.git(&["rev-parse", "HEAD"]).trim().to_owned();
@@ -446,7 +450,11 @@ fn wrt07_push_and_never_force() {
     let hidden = dir.0.join("away.git");
     std::fs::rename(&remote, &hidden).unwrap();
     let server = Server::start(config(&dir.0, &extra));
-    let client = server.writer();
+    let client = server.client(&server.token(
+        "desktop",
+        mokura_server::state::Kind::Device,
+        mokura_server::state::Scope::Write,
+    ));
     client.create("a.md", "一\n");
     wait_for(|| client.get("/api/v1/status").json()["push"]["last_error"].is_string());
     assert_eq!(
@@ -577,8 +585,8 @@ fn t29_rebuild_from_remote_and_state_backup() {
 
     let old = Server::start(config(&dir.0.join("old"), &extra));
     let token = old.token(
-        "script",
-        mokura_server::state::Kind::User,
+        "desktop",
+        mokura_server::state::Kind::Device,
         mokura_server::state::Scope::Write,
     );
     let client = old.client(&token);
@@ -609,13 +617,10 @@ fn t29_rebuild_from_remote_and_state_backup() {
             .success()
     );
     // 資料庫也沒了：新的空資料庫灌回備份
-    mokura_server::state::State::open(
-        &fresh.database_settings().unwrap(),
-        &fresh.data_dir.join("backups"),
-    )
-    .unwrap()
-    .restore(&backup)
-    .unwrap();
+    mokura_server::state::State::open(&fresh.database().unwrap(), &fresh.data_dir.join("backups"))
+        .unwrap()
+        .restore(&backup)
+        .unwrap();
 
     // 忘了先寫回筆記就啟動：拒絕，而不是記成全部刪除
     let refused = mokura_server::app::App::open(fresh.clone());
@@ -684,6 +689,9 @@ fn t5_import_folder() {
         .unwrap();
     assert_eq!((report.notes, report.images), (3, 1));
     assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].path, "壞.md");
+    assert_eq!(report.skipped[0].bytes, 2);
+    assert!(report.skipped[0].is_non_empty());
     assert_eq!(report.remote_images.len(), 1);
     assert_eq!(report.missing_images.len(), 1);
     assert!(
@@ -750,10 +758,228 @@ fn h3_import_rejects_symlinks_disallowed_types_and_oversized_files() {
     assert_eq!(report.images, 0);
     assert!(!vault.join("attachments").exists());
     assert!(!vault.join("big.md").exists());
-    assert!(report.skipped.iter().any(|(p, _)| p == "payload.exe"));
-    assert!(report.skipped.iter().any(|(p, _)| p == "big.png"));
-    assert!(report.skipped.iter().any(|(p, _)| p == "big.md"));
+    let find = |path: &str| report.skipped.iter().find(|item| item.path == path);
+    let payload = find("payload.exe").unwrap();
+    assert_eq!(payload.bytes, 2);
+    assert!(payload.is_non_empty());
+    let big_png = find("big.png").unwrap();
+    assert_eq!(big_png.bytes, 50);
+    assert!(big_png.is_non_empty());
+    let big_md = find("big.md").unwrap();
+    assert_eq!(big_md.bytes, 200);
+    assert!(big_md.is_non_empty());
     if linked.is_ok() {
-        assert!(report.skipped.iter().any(|(p, _)| p == "leak.png"));
+        assert!(find("leak.png").is_some());
     }
+}
+
+fn count_source_entries(dir: &std::path::Path) -> usize {
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_symlink() {
+            total += 1;
+        } else if kind.is_dir() {
+            total += count_source_entries(&entry.path());
+        } else {
+            total += 1;
+        }
+    }
+    total
+}
+
+/// N1、MIG-03（issue #84）：所有沒被匯入的檔案都在報告列出相對路徑、大小與原因，非空檔明顯標示；
+/// 隱藏資料夾彙總為一行並附檔數；略過清單與實際匯入數對得上。
+#[test]
+fn n1_import_reports_all_skipped_files_and_reconciles_counts() {
+    let dir = TempDir::new();
+    let source = dir.0.join("export");
+    let outside = dir.0.join("outside");
+    let vault = dir.0.join("vault");
+    std::fs::create_dir_all(source.join("img")).unwrap();
+    std::fs::create_dir_all(source.join("nested/deep")).unwrap();
+    std::fs::create_dir_all(source.join("nested/.cache")).unwrap();
+    std::fs::create_dir_all(source.join(".obsidian/plugins")).unwrap();
+    std::fs::create_dir_all(source.join(".empty_hidden")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&vault).unwrap();
+
+    // 會匯入的筆記與引用圖片
+    std::fs::write(source.join("img/圖.png"), [0x89u8, 1, 2]).unwrap();
+    std::fs::write(source.join("nested/附件.png"), [0x89u8, 3, 4, 5]).unwrap();
+    std::fs::write(
+        source.join("首頁.md"),
+        "# 首頁\n![](img/%E5%9C%96.png)\n[鄰](nested/%E9%99%84%E4%BB%B6.png)\n[無副檔](linked_no_ext)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("nested/子筆記.markdown"),
+        "# 子\n[設定](script.json)\n",
+    )
+    .unwrap();
+
+    // 無副檔名：空檔與非空檔（根目錄與巢狀資料夾、以及被筆記連結的無副檔名檔）
+    std::fs::write(source.join("空無副檔名"), b"").unwrap();
+    std::fs::write(source.join("README"), b"important docs").unwrap();
+    std::fs::write(source.join("linked_no_ext"), b"linked content").unwrap();
+    std::fs::write(source.join("nested/deep/另一空檔"), b"").unwrap();
+    std::fs::write(source.join("nested/deep/無副檔名有內容"), b"hello world").unwrap();
+
+    // 其他副檔名：空檔、非空檔、未被筆記引用的附件類型、被筆記引用的不支援附件
+    std::fs::write(source.join("資料.txt"), b"plain text").unwrap();
+    std::fs::write(source.join("nested/空白.log"), b"").unwrap();
+    std::fs::write(source.join("unused.png"), b"PNGDATA").unwrap();
+    std::fs::write(source.join("nested/script.json"), b"{}").unwrap();
+
+    // 點開頭檔案（含 .md 與無副檔名）與隱藏資料夾（非空與全空）
+    std::fs::write(source.join(".env"), b"SECRET=1").unwrap();
+    std::fs::write(source.join("nested/.hidden.md"), b"# hidden").unwrap();
+    std::fs::write(source.join(".obsidian/app.json"), b"{\"a\":1}").unwrap();
+    std::fs::write(source.join(".obsidian/plugins/p.js"), b"code").unwrap();
+    std::fs::write(source.join(".obsidian/empty"), b"").unwrap();
+    std::fs::write(source.join("nested/.cache/idx.bin"), b"").unwrap();
+
+    // 符號連結（檔案與資料夾；若平台權限允許）
+    std::fs::write(outside.join("ext.md"), b"# outside").unwrap();
+    std::fs::write(outside.join("inside_dir.txt"), b"secret").unwrap();
+    #[cfg(unix)]
+    let link_file =
+        std::os::unix::fs::symlink(outside.join("ext.md"), source.join("nested/sym.md"));
+    #[cfg(windows)]
+    let link_file =
+        std::os::windows::fs::symlink_file(outside.join("ext.md"), source.join("nested/sym.md"));
+    #[cfg(unix)]
+    let link_dir = std::os::unix::fs::symlink(&outside, source.join("sym_dir"));
+    #[cfg(windows)]
+    let link_dir = std::os::windows::fs::symlink_dir(&outside, source.join("sym_dir"));
+
+    let total_entries = count_source_entries(&source);
+    let report = mokura_server::import::import(&source, &vault).unwrap();
+
+    // 不改變原本匯入範圍：只匯入兩篇筆記與兩張被引用的圖片
+    assert_eq!(report.notes, 2);
+    assert_eq!(report.images, 2);
+    assert!(!vault.join("nested/.hidden.md").exists());
+    assert!(!vault.join(".obsidian").exists());
+    assert!(!vault.join("README").exists());
+    assert!(!vault.join("nested/sym.md").exists());
+
+    // 略過清單涵蓋檔數 + 實際匯入筆記與圖片數 = 來源總檔案數
+    assert_eq!(
+        report.notes + report.images + report.skipped_files(),
+        total_entries
+    );
+
+    let find = |path: &str| {
+        report
+            .skipped
+            .iter()
+            .find(|item| item.path == path)
+            .unwrap_or_else(|| panic!("缺少略過項目 {path}：{:?}", report.skipped))
+    };
+
+    let empty_root = find("空無副檔名");
+    assert_eq!((empty_root.bytes, empty_root.files), (0, None));
+    assert!(!empty_root.is_non_empty());
+    assert!(empty_root.reason.contains("無副檔名"));
+
+    let readme = find("README");
+    assert_eq!((readme.bytes, readme.files), (14, None));
+    assert!(readme.is_non_empty());
+    assert!(readme.reason.contains("無副檔名"));
+
+    let linked_no_ext = find("linked_no_ext");
+    assert_eq!(linked_no_ext.bytes, 14);
+    assert!(linked_no_ext.is_non_empty());
+    assert_eq!(
+        report
+            .skipped
+            .iter()
+            .filter(|item| item.path == "linked_no_ext")
+            .count(),
+        1
+    );
+
+    let nested_empty = find("nested/deep/另一空檔");
+    assert_eq!(nested_empty.bytes, 0);
+    assert!(!nested_empty.is_non_empty());
+
+    let nested_non_empty = find("nested/deep/無副檔名有內容");
+    assert_eq!(nested_non_empty.bytes, 11);
+    assert!(nested_non_empty.is_non_empty());
+
+    let txt = find("資料.txt");
+    assert_eq!(txt.bytes, 10);
+    assert!(txt.is_non_empty());
+    assert!(txt.reason.contains(".txt"));
+
+    let log = find("nested/空白.log");
+    assert_eq!(log.bytes, 0);
+    assert!(!log.is_non_empty());
+    assert!(log.reason.contains(".log"));
+
+    let unused_png = find("unused.png");
+    assert_eq!(unused_png.bytes, 7);
+    assert!(unused_png.is_non_empty());
+    assert!(unused_png.reason.contains("未被已匯入筆記引用"));
+
+    let json = find("nested/script.json");
+    assert_eq!(json.bytes, 2);
+    assert!(json.is_non_empty());
+
+    let env_file = find(".env");
+    assert_eq!(env_file.bytes, 8);
+    assert!(env_file.is_non_empty());
+    assert!(env_file.reason.contains("點開頭"));
+
+    let hidden_md = find("nested/.hidden.md");
+    assert_eq!(hidden_md.bytes, 8);
+    assert!(hidden_md.is_non_empty());
+    assert!(hidden_md.reason.contains("點開頭"));
+
+    let obsidian = find(".obsidian/");
+    assert_eq!((obsidian.bytes, obsidian.files), (11, Some(3)));
+    assert!(obsidian.is_non_empty());
+    assert!(obsidian.reason.contains("點開頭資料夾"));
+
+    let cache = find("nested/.cache/");
+    assert_eq!((cache.bytes, cache.files), (0, Some(1)));
+    assert!(!cache.is_non_empty());
+    assert!(cache.reason.contains("點開頭資料夾"));
+
+    assert!(
+        !report
+            .skipped
+            .iter()
+            .any(|item| item.path == ".empty_hidden/")
+    );
+    assert!(!report.skipped.iter().any(|item| item.path == "img/圖.png"));
+    assert!(
+        !report
+            .skipped
+            .iter()
+            .any(|item| item.path == "nested/附件.png")
+    );
+
+    if link_file.is_ok() {
+        assert!(find("nested/sym.md").reason.contains("符號連結"));
+    }
+    if link_dir.is_ok() {
+        assert!(find("sym_dir").reason.contains("符號連結"));
+    }
+
+    // 文字報告格式：非空檔有明顯標示、空檔不誤標、隱藏資料夾顯示檔數
+    let text = report.to_string();
+    assert!(text.contains("[非空] README\t14 位元組"), "{text}");
+    assert!(text.contains("  空無副檔名\t0 位元組"), "{text}");
+    assert!(!text.contains("[非空] 空無副檔名"), "{text}");
+    assert!(
+        text.contains("[非空] .obsidian/\t11 位元組（含 3 個檔案）"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  nested/.cache/\t0 位元組（含 1 個檔案）"),
+        "{text}"
+    );
 }

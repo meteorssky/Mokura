@@ -2,20 +2,35 @@
 
 import { getThemePref, initTheme, setThemePref, subscribeTheme, type ThemePref } from "./theme";
 import "./style.css";
-import { Api, ApiError, type Capabilities, Offline, type Summary } from "./api";
+import "./calendar.css";
+import "./toolbar.css";
+import { Api, ApiError, type Capabilities, Offline, type PinItem, type PinKind, type Summary } from "./api";
+import { memoFileDateKey, SidebarCalendar } from "./calendar";
 import { type Folder, relativeLink, tree } from "./codec";
 import { Drafts } from "./drafts";
 import { diffView, Editor } from "./editor";
 import { loadWritingModes, saveWritingModes, type WritingModes } from "./focus";
+import { dayView } from "./dayview";
 import { homeView, type HomeCacheEntry } from "./home";
+import { openHistoryModal } from "./history";
 import type { FormatKind } from "./format";
+import { MemoController, PendingMemoStore } from "./memos";
+import { AddMenuController } from "./menu";
 import { icon, type IconName } from "./icons";
 import { type CommandItem, openPalette, showShortcuts } from "./palette";
+import { type PopupMenu, createPopupMenu } from "./popup-menu";
 import * as panels from "./panels";
 import { Preview } from "./preview";
 import { ProjectScope } from "./projects";
 import { type SaveResult, NoteSession } from "./session";
-import { type SettingsSection, settingsView } from "./settings";
+import {
+  type SettingsSection,
+  settingsHash,
+  settingsHistoryDepth,
+  settingsHistoryState,
+  settingsSectionFromHash,
+  settingsView,
+} from "./settings";
 import { ask, button, confirmed, dialog, download, h } from "./ui";
 
 // 第一次繪製前先套用主題，避免切換或重新整理閃爍
@@ -39,7 +54,12 @@ const narrowQuery = window.matchMedia("(max-width: 900px)");
 let drafts: Drafts;
 let session: NoteSession | null = null;
 let notes: Summary[] = [];
+let folders: string[] = [];
+let pins: PinItem[] = [];
+let pinsError: string | null = null;
 let notesLoaded = false;
+const isPinnedItem = (path: string, kind: PinKind) =>
+  pins.some((item) => item.kind === kind && item.path.toLowerCase() === path.toLowerCase());
 // 目前的專案或群組（W14）；只影響檔案樹、首頁與搜尋
 const projectScope = new ProjectScope({
   load: () => api.projects(),
@@ -47,6 +67,17 @@ const projectScope = new ProjectScope({
   changed: () => renderTree(),
 });
 const shownNotes = () => projectScope.filter(notes);
+const shownFolders = () => projectScope.filterFolders(folders, shownNotes());
+const addMenu = new AddMenuController({
+  createNote: (folderPrefix) => void guard(createNote(folderPrefix)),
+  createMemo: () => void guard(createMemoFromMenu()),
+  createFolder: (folderPrefix) => void guard(createFolder(folderPrefix)),
+  isPinned: isPinnedItem,
+  togglePin: (path, kind) => void guard(togglePin(path, kind)),
+});
+const calendar = new SidebarCalendar(() => {
+  void guard(handleCalendarChange());
+});
 let noteLimit = 1024 * 1024;
 let capabilitiesInfo: Capabilities | null = null;
 let draftTimer = 0;
@@ -58,11 +89,23 @@ let remoteWarning = false;
 let activePanel: panels.PanelKind | null = null;
 let panelSeq = 0;
 let settingsOpen = false;
+let settingsHandle: ReturnType<typeof settingsView> | null = null;
 let viewMode: ViewMode = narrowQuery.matches ? "edit" : "split";
 let sidebarOpen = !narrowQuery.matches;
-let mobileMenuOpen = false;
 let splitRatio = 50;
-const collapsed = new Set<string>();
+// 展開中的資料夾路徑（DL-109）：預設收合；只存在本次頁面記憶體，重新整理後回到收合
+const expanded = new Set<string>();
+
+/** 展開通往 path 的上層資料夾（path 為資料夾時連同它本身展開），讓該項目看得到 */
+function revealInTree(path: string, isFolder = false) {
+  const segments = path.split("/").filter(Boolean);
+  const count = isFolder ? segments.length : segments.length - 1;
+  let prefix = "";
+  for (let i = 0; i < count; i++) {
+    prefix = prefix ? `${prefix}/${segments[i]}` : segments[i]!;
+    expanded.add(prefix);
+  }
+}
 
 const files = h("nav", {
   className: "files",
@@ -165,17 +208,30 @@ let contextBarEl: HTMLElement;
 /** 首頁目前瀏覽的資料夾（以 / 結尾，空字串是首頁） */
 let homeFolder = "";
 const homeCache = new Map<string, HomeCacheEntry>();
+const pendingMemoStore = new PendingMemoStore();
+const memoController = new MemoController({
+  api,
+  store: pendingMemoStore,
+  openNote: (path) => void guard(open(path)),
+  notify,
+  vaultChanged: () => void refresh(),
+  confirmDelete: (memo) =>
+    confirmed("刪除短記錄？", `確定要刪除 ${memo.date} ${memo.time} 這則短記錄嗎？`, "刪除"),
+  // 短記錄跨過「繼續寫」門檻時重新排版首頁（DL-116）
+  onStreamStateChange: () => renderHome(),
+});
 let previewEmptyEl: HTMLElement;
 let sidePanelEl: HTMLElement;
 let sidePanelTitleEl: HTMLElement;
 let sidePanelBodyEl: HTMLElement;
 let sidePanelBackdropEl: HTMLElement;
 let sidebarToggleBtn: HTMLButtonElement;
-let mobileMenuToggleBtn: HTMLButtonElement;
-let toolbarOverflowEl: HTMLElement;
+let moreMenuBtn: HTMLButtonElement;
+let moreBadgeEl: HTMLElement;
+let moreMenu: PopupMenu | null = null;
+let docMenu: PopupMenu | null = null;
 let saveBtn: HTMLButtonElement;
-let moveBtn: HTMLButtonElement;
-let deleteBtn: HTMLButtonElement;
+let historyBtn: HTMLButtonElement;
 
 const viewButtons = new Map<ViewMode, HTMLButtonElement>();
 const panelButtons = new Map<panels.PanelKind, HTMLButtonElement>();
@@ -206,10 +262,10 @@ function closePanel() {
   syncChrome();
 }
 
-function closeMobileMenu() {
-  if (!mobileMenuOpen) return;
-  mobileMenuOpen = false;
-  syncChrome();
+/** 關閉「更多」與文件「⋯」選單（DL-102） */
+function closeMenus() {
+  moreMenu?.close();
+  docMenu?.close();
 }
 
 const host: panels.Host = {
@@ -219,7 +275,7 @@ const host: panels.Host = {
   refresh,
   notify,
   openPanel: async (kind, title, load, toggle = false) => {
-    closeMobileMenu();
+    closeMenus();
     if (toggle && activePanel === kind && !sidePanelEl.hidden) {
       closePanel();
       return;
@@ -255,6 +311,20 @@ const host: panels.Host = {
   },
   closePanel,
 };
+
+function openHistory() {
+  closeMenus();
+  return openHistoryModal({
+    api,
+    current: () => (session ? { path: session.path, text: session.text, dirty: session.dirty } : null),
+    keepDraft,
+    open: (path) => open(path, true),
+    notify,
+    restoreFocus: () => {
+      if (session && viewMode !== "preview") editor.focus();
+    },
+  });
+}
 
 function notify(text: string, kind: MessageKind = "info") {
   messageText.textContent = text;
@@ -339,8 +409,6 @@ function syncChrome() {
     saveBtn.disabled = !hasSession || !pending;
     saveBtn.classList.toggle("is-dirty", pending);
   }
-  if (moveBtn) moveBtn.disabled = !hasSession;
-  if (deleteBtn) deleteBtn.disabled = !hasSession;
 
   if (emptyStateEl) emptyStateEl.hidden = hasSession;
   if (contextBarEl) contextBarEl.hidden = !hasSession;
@@ -387,11 +455,6 @@ function syncChrome() {
   }
   if (sidebarToggleBtn) {
     sidebarToggleBtn.setAttribute("aria-expanded", String(sidebarOpen));
-  }
-  if (toolbarOverflowEl && mobileMenuToggleBtn) {
-    const openMenu = mobileMenuOpen && narrowQuery.matches;
-    toolbarOverflowEl.classList.toggle("is-open", openMenu);
-    mobileMenuToggleBtn.setAttribute("aria-expanded", String(openMenu));
   }
   if (sidePanelBackdropEl) {
     sidePanelBackdropEl.hidden =
@@ -443,10 +506,7 @@ function notifyWarning(warning: string | null) {
 
 function syncActiveNotePanel() {
   if (sidePanelEl.hidden) return;
-  if (activePanel === "history") {
-    if (session) void panels.history(host, false);
-    else closePanel();
-  } else if (activePanel === "shares") {
+  if (activePanel === "shares") {
     void panels.shares(host, false);
   }
 }
@@ -458,6 +518,10 @@ async function open(path: string, force = false) {
   const next = await NoteSession.open(api, drafts, path);
   if (previous && previous !== path) void api.presence(previous, client, true).catch(() => {});
   session = next;
+  // 目前這篇要看得到：展開通往它的上層資料夾（DL-109）
+  revealInTree(path);
+  calendar.clear(false, false);
+  memoController.clearDateFilter();
   conflictPending = next.restored === "stale";
   remoteWarning = false;
   editor.load(next.text);
@@ -481,31 +545,55 @@ async function open(path: string, force = false) {
   syncActiveNotePanel();
 }
 
-function openSettings(section?: SettingsSection) {
-  closeMobileMenu();
+/** 開啟設定頁或切換分類；push 時寫入歷程，讓「上一頁」能回到設定頁之前（DL-115） */
+function openSettings(section: SettingsSection = "api", url: "push" | "keep" = "push") {
+  closeMenus();
+  const target = settingsHash(section);
+  if (url === "push" && location.hash !== target) {
+    if (!settingsSectionFromHash(location.hash)) {
+      history.pushState(settingsHistoryState(1), "", target);
+    } else {
+      const depth = settingsHistoryDepth(history.state);
+      if (depth > 0) history.pushState(settingsHistoryState(depth + 1), "", target);
+      else history.replaceState(null, "", target);
+    }
+  }
+  if (settingsOpen && settingsHandle) {
+    settingsHandle.show(section);
+    return;
+  }
   settingsOpen = true;
-  const { element, focusTarget } = settingsView(
+  settingsHandle = settingsView(
     {
       api,
       capabilities: () => capabilitiesInfo,
       notify,
       close: () => closeSettings(),
-      logout,
+      openSection: (next) => openSettings(next),
+      showShortcuts: () => void showShortcuts(),
     },
     section,
   );
-  settingsOverlayEl.replaceChildren(element);
+  settingsOverlayEl.replaceChildren(settingsHandle.element);
   settingsOverlayEl.hidden = false;
   syncChrome();
-  focusTarget();
+  settingsHandle.focusTarget();
 }
 
-function closeSettings(restoreFocus = true) {
+/** 關閉設定頁。url：history 退回設定頁之前的歷程、replace 直接清掉設定網址、keep 不動網址 */
+function closeSettings(restoreFocus = true, url: "history" | "replace" | "keep" = "history") {
   if (!settingsOpen) return;
   settingsOpen = false;
+  settingsHandle?.dispose();
+  settingsHandle = null;
   settingsOverlayEl.hidden = true;
   settingsOverlayEl.replaceChildren();
   syncChrome();
+  if (url !== "keep" && settingsSectionFromHash(location.hash)) {
+    const depth = settingsHistoryDepth(history.state);
+    if (url === "history" && depth > 0) history.go(-depth);
+    else history.replaceState(null, "", location.pathname + location.search);
+  }
   if (restoreFocus && session && viewMode !== "preview") {
     editor.focus();
   }
@@ -516,28 +604,92 @@ function toggleSettings() {
   else openSettings();
 }
 
+// 設定頁網址的上一頁／下一頁與重新整理（DL-115）
+window.addEventListener("popstate", () => {
+  if (!started) return;
+  const section = settingsSectionFromHash(location.hash);
+  if (section) openSettings(section, "keep");
+  else closeSettings(false, "keep");
+});
+
 function renderHome() {
   if (!emptyStateEl || session) return;
-  emptyStateEl.replaceChildren(
-    homeView(shownNotes(), homeFolder, {
-      open: (path) => void guard(open(path)),
-      folder: (path) => {
-        homeFolder = path;
-        renderHome();
-        emptyStateEl.scrollTop = 0;
-      },
-      create: () => void guard(createNote()),
-      search: launchPalette,
-      read: async (path) => (await api.read(path)).content,
-      cache: homeCache,
-    }),
-  );
+  const restoreFocus = memoController.captureFocus();
+  const selectedDate = calendar.selected;
+  if (selectedDate) {
+    emptyStateEl.replaceChildren(
+      dayView(selectedDate, shownNotes(), {
+        open: (path) => void guard(open(path)),
+        goHome: () => void guard(goHome()),
+        read: async (path) => (await api.read(path)).content,
+        cache: homeCache,
+        memoStream: memoController.mountStream(),
+        pins,
+        togglePin: (path, kind) => void guard(togglePin(path, kind)),
+      }),
+    );
+  } else {
+    emptyStateEl.replaceChildren(
+      homeView(
+        shownNotes(),
+        homeFolder,
+        {
+          open: (path) => void guard(open(path)),
+          folder: (path) => {
+            homeFolder = path;
+            renderHome();
+            emptyStateEl.scrollTop = 0;
+          },
+          create: () => void guard(createNote()),
+          search: launchPalette,
+          read: async (path) => (await api.read(path)).content,
+          cache: homeCache,
+          memoComposer: homeFolder ? null : memoController.mountComposer(),
+          memoStream: homeFolder ? null : memoController.mountStream(),
+          memoCount: homeFolder ? null : memoController.streamCount(),
+          pins,
+          pinsError,
+          togglePin: (path, kind) => void guard(togglePin(path, kind)),
+        },
+        shownFolders(),
+      ),
+    );
+  }
+  restoreFocus?.();
+}
+
+/** 切換月曆選取日期；開著筆記時依 goHome 流程保留未儲存草稿並切到日期畫面 */
+async function handleCalendarChange() {
+  const targetDate = calendar.selected;
+  if (targetDate !== null) {
+    closeSettings(false);
+    homeFolder = "";
+    if (session) {
+      await keepDraft();
+      window.clearTimeout(draftTimer);
+      notify("");
+      if (calendar.selected !== targetDate) return;
+      memoController.setDateFilter(targetDate);
+      closeNote();
+    } else {
+      memoController.setDateFilter(targetDate);
+    }
+    if (calendar.selected !== targetDate) return;
+    if (narrowQuery.matches) sidebarOpen = false;
+    if (emptyStateEl) emptyStateEl.scrollTop = 0;
+  } else {
+    memoController.setDateFilter(null);
+  }
+  renderHome();
+  syncChrome();
 }
 
 /** 回首頁；未儲存的內容留在本機草稿 */
 async function goHome() {
-  closeSettings(false);
+  closeSettings(false, "replace");
   homeFolder = "";
+  calendar.clear(false, false);
+  memoController.clearDateFilter();
   if (session) {
     await keepDraft();
     window.clearTimeout(draftTimer);
@@ -546,6 +698,7 @@ async function goHome() {
   }
   renderHome();
   syncChrome();
+  void memoController.reload();
 }
 
 function closeNote() {
@@ -652,8 +805,40 @@ async function upload(list: File[]) {
   }
 }
 
+async function loadPinsSafe(): Promise<{ items: PinItem[]; error: string | null }> {
+  try {
+    return { items: await api.pins(), error: null };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) {
+      return { items: [], error: error.message };
+    }
+    return { items: pins, error: pinsError };
+  }
+}
+
+async function togglePin(path: string, kind: PinKind) {
+  const normalized = kind === "folder" ? path.replace(/\/+$/, "") : path;
+  if (isPinnedItem(normalized, kind)) {
+    await api.unpin(normalized, kind);
+  } else {
+    await api.pin(normalized, kind);
+  }
+  const next = await loadPinsSafe();
+  pins = next.items;
+  pinsError = next.error;
+  renderHome();
+}
+
 async function refresh() {
-  notes = await api.list();
+  const [nextNotes, nextFolders, nextPins] = await Promise.all([
+    api.list(),
+    api.folders(),
+    loadPinsSafe(),
+  ]);
+  notes = nextNotes;
+  folders = nextFolders;
+  pins = nextPins.items;
+  pinsError = nextPins.error;
   notesLoaded = true;
   renderTree();
   await projectScope.refresh();
@@ -661,15 +846,50 @@ async function refresh() {
 
 /** 清單沒變就不重畫，避免打斷正在進行的操作 */
 async function refreshIfChanged() {
-  const latest = await api.list();
+  refreshProposalBadge();
+  const [latest, latestFolders, latestPins] = await Promise.all([
+    api.list(),
+    api.folders(),
+    loadPinsSafe(),
+  ]);
   const paths = (list: Summary[]) =>
     list.map((note) => `${note.path}\t${note.modified}`).join("\n");
+  const pinsKey = (list: PinItem[]) =>
+    list.map((item) => `${item.kind}:${item.path}:${item.pinned_at}`).join("\n");
   // 設定檔不是筆記，清單不變時也每分鐘重新取得一次專案
-  if (paths(latest) === paths(notes)) return projectScope.refresh(60_000);
+  if (
+    paths(latest) === paths(notes) &&
+    latestFolders.join("\n") === folders.join("\n") &&
+    pinsKey(latestPins.items) === pinsKey(pins) &&
+    latestPins.error === pinsError
+  ) {
+    return projectScope.refresh(60_000);
+  }
   notes = latest;
+  folders = latestFolders;
+  pins = latestPins.items;
+  pinsError = latestPins.error;
   notesLoaded = true;
   renderTree();
   await projectScope.refresh();
+}
+
+/** 待審提案數量徽章（DL-102）：用既有的提案 API；取不到就不顯示，維持原本的徽章 */
+function refreshProposalBadge() {
+  api
+    .proposals()
+    .then((entries) => {
+      if (!moreBadgeEl || !moreMenuBtn) return;
+      const count = entries.length;
+      moreBadgeEl.hidden = count === 0;
+      moreBadgeEl.textContent = count > 99 ? "99+" : String(count);
+      moreBadgeEl.title = count ? `${count} 件待審提案` : "";
+      moreMenuBtn.setAttribute("aria-label", count ? `更多（${count} 件待審提案）` : "更多");
+      moreMenuBtn.title = count ? `更多操作（${count} 件待審提案）` : "更多操作";
+    })
+    .catch(() => {
+      // 取不到就不顯示
+    });
 }
 
 function toggleAllFolders() {
@@ -681,15 +901,100 @@ function toggleAllFolders() {
       collect(child, p + "/");
     }
   };
-  collect(tree(shownNotes().map((n) => n.path)), "");
+  collect(tree(shownNotes().map((n) => n.path), shownFolders()), "");
   if (!folderPaths.length) return;
-  const anyExpanded = folderPaths.some((p) => !collapsed.has(p));
+  // 有任何資料夾展開時全部收合；否則全部展開（第一次按是全部展開）
+  const anyExpanded = folderPaths.some((p) => expanded.has(p));
   if (anyExpanded) {
-    for (const p of folderPaths) collapsed.add(p);
+    expanded.clear();
   } else {
-    collapsed.clear();
+    for (const p of folderPaths) expanded.add(p);
   }
   renderTree();
+}
+
+// 拖拉搬移筆記（DL-110）：只拖一般筆記（不含短記錄每日檔）；放下後先確認才搬移，沿用改名／移動的流程
+const NOTE_DRAG_TYPE = "application/x-mokura-note";
+let dropHover: { details: HTMLDetailsElement; timer: number } | null = null;
+
+function clearDropHover() {
+  if (!dropHover) return;
+  window.clearTimeout(dropHover.timer);
+  dropHover = null;
+}
+
+function clearDropHighlight() {
+  files.classList.remove("is-drop-root");
+  for (const el of files.querySelectorAll(".is-drop-target")) el.classList.remove("is-drop-target");
+}
+
+function endNoteDrag() {
+  clearDropHover();
+  clearDropHighlight();
+  for (const el of files.querySelectorAll(".is-dragging")) el.classList.remove("is-dragging");
+}
+
+/** 拖到的位置所屬的資料夾（空字串是根目錄），並標示目的地；停留在收合的資料夾上會自動展開 */
+function markDropTarget(target: EventTarget | null): string {
+  const el = target instanceof Element ? target : null;
+  const details = el?.closest<HTMLDetailsElement>("details") ?? null;
+  clearDropHighlight();
+  if (!details) {
+    clearDropHover();
+    files.classList.add("is-drop-root");
+    return "";
+  }
+  const summary = details.querySelector<HTMLElement>(":scope > summary");
+  summary?.classList.add("is-drop-target");
+  if (details.open) {
+    clearDropHover();
+  } else if (dropHover?.details !== details) {
+    clearDropHover();
+    const timer = window.setTimeout(() => {
+      dropHover = null;
+      // 展開事件會更新 expanded，不重畫整棵樹（拖拉中的元素要保留）
+      details.open = true;
+    }, 600);
+    dropHover = { details, timer };
+  }
+  return summary?.dataset["folder"] ?? "";
+}
+
+function setupNoteDrag() {
+  files.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer?.types.includes(NOTE_DRAG_TYPE)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    markDropTarget(event.target);
+  });
+  files.addEventListener("dragleave", (event) => {
+    const next = event.relatedTarget;
+    if (next instanceof Node && files.contains(next)) return;
+    clearDropHover();
+    clearDropHighlight();
+  });
+  files.addEventListener("drop", (event) => {
+    const from = event.dataTransfer?.getData(NOTE_DRAG_TYPE);
+    if (!from) return;
+    event.preventDefault();
+    const folder = markDropTarget(event.target);
+    endNoteDrag();
+    void guard(dropNote(from, folder));
+  });
+}
+
+/** 把筆記拖到資料夾（或根目錄）：拖到原資料夾不動作；目的地已有同名筆記就拒絕，不覆蓋 */
+async function dropNote(from: string, folder: string) {
+  const slash = from.lastIndexOf("/");
+  const name = from.slice(slash + 1);
+  const fromFolder = slash >= 0 ? from.slice(0, slash) : "";
+  if (fromFolder === folder) return;
+  const target = folder ? `${folder}/${name}` : name;
+  if (notes.some((note) => note.path.toLowerCase() === target.toLowerCase())) {
+    notify(`目的地已有同名筆記：${target}，沒有搬移`, "warn");
+    return;
+  }
+  await relocateNote(from, target, "drag");
 }
 
 function renderTree() {
@@ -700,18 +1005,21 @@ function renderTree() {
       const path = prefix + name;
       const summary = h(
         "summary",
-        { className: "tree-folder" },
+        { className: "tree-folder", attrs: { "data-folder": path } },
         icon("chevron", "tree-chevron"),
         icon("folder", "tree-icon"),
         h("span", { className: "tree-name", textContent: name }),
       );
       const details = h(
         "details",
-        { open: !collapsed.has(path) },
+        { open: expanded.has(path) },
         summary,
         build(child, path + "/"),
       );
-      details.ontoggle = () => (details.open ? collapsed.delete(path) : collapsed.add(path));
+      details.ontoggle = () => {
+        if (details.open) expanded.add(path);
+        else expanded.delete(path);
+      };
       list.append(h("li", {}, details));
     }
     for (const path of folder.notes) {
@@ -728,12 +1036,23 @@ function renderTree() {
         icon("note", "tree-icon"),
         h("span", { className: "tree-name", textContent: name }),
       );
+      if (!memoFileDateKey(path)) {
+        item.draggable = true;
+        item.addEventListener("dragstart", (event) => {
+          event.dataTransfer?.setData(NOTE_DRAG_TYPE, path);
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+          item.classList.add("is-dragging");
+        });
+        item.addEventListener("dragend", () => endNoteDrag());
+      }
       list.append(h("li", {}, item));
     }
     return list;
   };
   const shown = shownNotes();
-  const rootList = build(tree(shown.map((note) => note.path)), "");
+  calendar.update(shown);
+  const shownDirs = shownFolders();
+  const rootList = build(tree(shown.map((note) => note.path), shownDirs), "");
   if (!notesLoaded) {
     files.replaceChildren(
       rootList,
@@ -741,7 +1060,7 @@ function renderTree() {
     );
     return;
   }
-  if (!notes.length) {
+  if (!notes.length && !folders.length) {
     files.replaceChildren(
       rootList,
       h(
@@ -753,7 +1072,7 @@ function renderTree() {
     );
     return;
   }
-  if (!shown.length) {
+  if (!shown.length && !shownDirs.length) {
     files.replaceChildren(
       rootList,
       h(
@@ -770,9 +1089,10 @@ function renderTree() {
 
 const withExtension = (path: string) => (/\.(md|markdown)$/i.test(path) ? path : `${path}.md`);
 
-async function createNote() {
-  closeMobileMenu();
-  const folder = session?.path.includes("/") ? session.path.replace(/[^/]*$/, "") : "";
+async function createNote(initialFolder?: string) {
+  closeMenus();
+  const folder =
+    initialFolder ?? (session?.path.includes("/") ? session.path.replace(/[^/]*$/, "") : "");
   const input = await ask("新筆記的路徑（可含資料夾）", folder, "例如：專案/週報.md");
   if (!input) return;
   const path = withExtension(input);
@@ -781,18 +1101,78 @@ async function createNote() {
   await open(path);
 }
 
+async function createMemoFromMenu() {
+  closeMenus();
+  if (narrowQuery.matches) sidebarOpen = false;
+  await goHome();
+  memoController.focusInput();
+}
+
+async function createFolder(initialPrefix = "") {
+  closeMenus();
+  const input = await ask("新目錄的路徑", initialPrefix, "例如：專案/設計");
+  if (!input) return;
+  const path = input.replace(/^\/+|\/+$/g, "");
+  if (!path) return;
+  const written = await api.createFolder(path);
+  revealInTree(written.path, true);
+  await refresh();
+  notify(`已建立目錄 ${written.path}`, "success");
+}
+
 async function moveNote() {
-  closeMobileMenu();
+  closeMenus();
   if (!session) return notify("先開啟一篇筆記", "info");
   const from = session.path;
   const input = await ask("改名或移動到", from);
   if (!input || input === from) return;
+  await relocateNote(from, withExtension(input), "rename");
+}
+
+/** 搬移筆記（改名、或拖到其他資料夾 DL-110）：先預演列出會改寫的連結，確認後才搬移；未儲存的草稿跟著筆記走 */
+async function relocateNote(from: string, target: string, source: "rename" | "drag") {
   await keepDraft();
-  const target = withExtension(input);
   // 先預演，列出會被改寫連結的筆記讓使用者確認（E15）
   const affected = (await api.move(from, target, true, true)).links ?? [];
   let updateLinks = false;
-  if (affected.length) {
+  if (source === "drag") {
+    const choice = await dialog(
+      "搬移這篇筆記？",
+      [
+        h(
+          "dl",
+          { className: "move-summary", testid: "move-summary" },
+          h("dt", { textContent: "筆記" }),
+          h("dd", { textContent: from }),
+          h("dt", { textContent: "搬到" }),
+          h("dd", { textContent: target }),
+        ),
+        affected.length
+          ? h("p", { className: "dialog-desc", textContent: "以下筆記有連結指向這篇文件，可一併更新：" })
+          : null,
+        affected.length
+          ? h(
+              "ul",
+              { className: "affected-list", testid: "affected" },
+              ...affected.map((path) => h("li", { textContent: path })),
+            )
+          : null,
+      ],
+      affected.length
+        ? [
+            ["cancel", "取消"],
+            ["keep", "只搬移"],
+            ["update", "搬移並更新連結"],
+          ]
+        : [
+            ["cancel", "取消"],
+            ["ok", "搬移"],
+          ],
+      { className: "dialog-compact", primary: affected.length ? "update" : "ok" },
+    );
+    if (choice === null || choice === "cancel") return;
+    updateLinks = choice === "update";
+  } else if (affected.length) {
     const choice = await dialog(
       "要一併更新指向它的連結嗎？",
       [
@@ -815,13 +1195,16 @@ async function moveNote() {
   }
   const written = await api.move(from, target, updateLinks);
   await drafts.relocate(from, written.path);
-  session = null;
+  // 搬走的是目前開著的筆記才重新開啟；搬別篇時維持目前的畫面
+  const wasOpen = session?.path === from;
+  if (wasOpen) session = null;
   await refresh();
-  await open(written.path);
+  if (wasOpen) await open(written.path);
+  if (source === "drag") notify(`已搬移到 ${written.path}`, "success");
 }
 
 async function removeNote() {
-  closeMobileMenu();
+  closeMenus();
   const current = session;
   if (!current) return notify("先開啟一篇筆記", "info");
   const detail = current.dirty
@@ -836,22 +1219,49 @@ async function removeNote() {
 
 function chooseTheme(pref: ThemePref) {
   setThemePref(pref);
-  closeMobileMenu();
+  closeMenus();
 }
 
 function launchPalette() {
-  closeMobileMenu();
+  closeMenus();
   const commands: CommandItem[] = [
-    { id: "new", label: "新增筆記", shortcut: "Alt+N", icon: "plus", run: () => void guard(createNote()) },
-    ...(session
-      ? [
-          { id: "save", label: "儲存目前筆記", shortcut: "Ctrl+S", icon: "save" as const, run: () => void guard(save()) },
-          { id: "move", label: "改名／移動筆記", icon: "rename" as const, run: () => void guard(moveNote()) },
-          { id: "delete", label: "刪除筆記", icon: "trash" as const, run: () => void guard(removeNote()) },
-          { id: "history", label: "查看筆記歷程", icon: "history" as const, run: () => void guard(panels.history(host, false)) },
-          ...editor.tableCommands(),
-        ]
-      : []),
+    { id: "new", label: "新增筆記", detail: "建立新的 Markdown 檔案（新增檔案）", shortcut: "Alt+N", icon: "plus", run: () => void guard(createNote()) },
+    { id: "new-memo", label: "短記錄", detail: "回到首頁並聚焦短記錄輸入框", icon: "note", run: () => void guard(createMemoFromMenu()) },
+    { id: "new-folder", label: "新增目錄", detail: "在筆記庫建立資料夾", icon: "folder", run: () => void guard(createFolder()) },
+    {
+      id: "save",
+      label: "儲存目前筆記",
+      ...(session ? {} : { detail: "需先開啟筆記" }),
+      shortcut: "Ctrl+S",
+      icon: "save",
+      disabled: !session || !(session.dirty || conflictPending),
+      run: () => void guard(save()),
+    },
+    {
+      id: "move",
+      label: "改名／移動筆記",
+      ...(session ? {} : { detail: "需先開啟筆記" }),
+      icon: "rename",
+      disabled: !session,
+      run: () => void guard(moveNote()),
+    },
+    {
+      id: "delete",
+      label: "刪除筆記",
+      ...(session ? {} : { detail: "需先開啟筆記" }),
+      icon: "trash",
+      disabled: !session,
+      run: () => void guard(removeNote()),
+    },
+    {
+      id: "history",
+      label: "查看筆記歷程",
+      ...(session ? {} : { detail: "需先開啟筆記" }),
+      icon: "history",
+      disabled: !session,
+      run: () => void guard(openHistory()),
+    },
+    ...(session ? editor.tableCommands() : []),
     { id: "mode-edit", label: "切換至僅編輯模式", shortcut: "Alt+1", icon: "rename", run: () => setViewMode("edit") },
     ...(!narrowQuery.matches
       ? [{ id: "mode-split", label: "切換至並排模式", shortcut: "Alt+2", icon: "sidebar" as const, run: () => setViewMode("split") }]
@@ -889,8 +1299,8 @@ function launchPalette() {
     { id: "proposals", label: "檢視 agent 提案", icon: "proposal", run: () => void guard(panels.proposals(host, false)) },
     { id: "shares", label: "管理分享連結", icon: "share", run: () => void guard(panels.shares(host, false)) },
     { id: "deleted", label: "最近刪除的筆記", icon: "deleted", run: () => void guard(panels.deleted(host, false)) },
-    { id: "tokens", label: "管理 API token", detail: "開啟設定頁的 API token 區", icon: "key", run: () => openSettings("tokens") },
-    { id: "settings", label: "設定", detail: "外觀、連線與資料、API token、鍵盤快捷鍵與關於", shortcut: "Ctrl+,", icon: "settings", run: () => openSettings() },
+    { id: "tokens", label: "管理 API token", detail: "開啟設定頁的 API 與整合分類", icon: "key", run: () => openSettings("api") },
+    { id: "settings", label: "設定", detail: "API 與整合、伺服器與關於", shortcut: "Ctrl+,", icon: "settings", run: () => openSettings() },
     { id: "shortcuts", label: "鍵盤快捷鍵說明", shortcut: "Alt+/", icon: "keyboard", run: () => void showShortcuts() },
   ];
 
@@ -923,19 +1333,24 @@ async function heartbeat() {
 
 /** 登出前處理未儲存的草稿（WEB-02、DL-021） */
 async function logout() {
-  closeMobileMenu();
+  closeMenus();
   await keepDraft();
   const pending = await drafts.all();
-  if (pending.length) {
+  const pendingMemos = await memoController.pendingCount();
+  if (pending.length || pendingMemos > 0) {
+    const items: HTMLElement[] = pending.map((draft) => h("li", { textContent: draft.path }));
+    if (pendingMemos > 0) {
+      items.push(h("li", { textContent: `未送出的短記錄（${pendingMemos} 則）` }));
+    }
     const choice = await dialog(
-      "有尚未儲存的草稿",
+      "有尚未儲存的草稿或待送出短記錄",
       [
         h("p", { className: "dialog-desc", textContent: "登出會清除這個網站在瀏覽器中的資料。" }),
-        h("ul", { className: "affected-list" }, ...pending.map((draft) => h("li", { textContent: draft.path }))),
+        h("ul", { className: "affected-list" }, ...items),
       ],
       [
-        ["cancel", "取消，回去儲存"],
-        ["download", "下載草稿後登出"],
+        ["cancel", "取消，回去處理"],
+        ...(pending.length ? ([["download", "下載草稿後登出"]] as [string, string][]) : []),
         ["discard", "捨棄並登出"],
       ],
       { className: "dialog-compact", primary: "cancel", danger: "discard" },
@@ -954,6 +1369,8 @@ async function logout() {
   } catch {
     // 資料庫已被清除
   }
+  await memoController.clearPending();
+  memoController.reset();
   location.reload();
 }
 
@@ -961,6 +1378,7 @@ let loginShown = false;
 function showLogin() {
   if (loginShown) return;
   loginShown = true;
+  closeMenus();
   root.classList.add("is-locked");
   const password = h("input", {
     type: "password",
@@ -1038,8 +1456,14 @@ async function start() {
   }
   renderTree();
   await refresh();
-  const wanted = decodeURIComponent(location.hash.replace(/^#\//, ""));
-  if (wanted && !session) await open(wanted);
+  refreshProposalBadge();
+  const settingsRoute = settingsSectionFromHash(location.hash);
+  if (settingsRoute) {
+    openSettings(settingsRoute, "keep");
+  } else {
+    const wanted = decodeURIComponent(location.hash.replace(/^#\//, ""));
+    if (wanted && !session) await open(wanted);
+  }
   showState();
 }
 
@@ -1136,21 +1560,6 @@ function formatToolbar(): HTMLElement {
 }
 
 function layout() {
-  const searchTrigger = h(
-    "button",
-    {
-      type: "button",
-      className: "search-trigger",
-      testid: "search",
-      title: "搜尋檔名、內文或執行指令（Ctrl+K）",
-      attrs: { "aria-label": "搜尋筆記、內文或執行指令" },
-      onclick: () => launchPalette(),
-    },
-    icon("search", "search-trigger-icon"),
-    h("span", { className: "search-trigger-text", textContent: "搜尋筆記或指令…" }),
-    h("kbd", { className: "kbd", textContent: "Ctrl+K" }),
-  );
-
   sidebarToggleBtn = button(
     "",
     () => {
@@ -1172,7 +1581,8 @@ function layout() {
     testid: "quick-open",
     icon: "command",
     variant: "ghost",
-    title: "快速開啟或執行指令（Ctrl+K）",
+    title: "快速開啟、搜尋或執行指令（Ctrl+K）",
+    ariaLabel: "快速開啟、搜尋筆記或執行指令",
     className: "quick-open-btn",
   });
   quickOpenBtn.append(h("kbd", { className: "kbd kbd-inline", textContent: "Ctrl+K" }));
@@ -1182,16 +1592,16 @@ function layout() {
     icon: "save",
     variant: "primary",
     title: "儲存筆記（Ctrl+S）",
+    ariaLabel: "儲存筆記（Ctrl+S）",
+    className: "doc-save-btn",
   });
-  moveBtn = button("改名／移動", () => guard(moveNote()), {
-    testid: "move",
-    icon: "rename",
+  historyBtn = button("歷程", () => guard(openHistory()), {
+    testid: "history",
+    icon: "history",
     variant: "ghost",
-  });
-  deleteBtn = button("刪除", () => guard(removeNote()), {
-    testid: "delete",
-    icon: "trash",
-    variant: "danger",
+    title: "筆記歷程",
+    ariaLabel: "歷程",
+    className: "doc-history-btn",
   });
 
   const panelBtn = (
@@ -1234,51 +1644,121 @@ function layout() {
     className: "settings-btn",
   });
 
-  mobileMenuToggleBtn = button(
-    "",
-    () => {
-      mobileMenuOpen = !mobileMenuOpen;
-      syncChrome();
-    },
-    {
-      icon: "more",
-      variant: "ghost",
-      testid: "mobile-menu-toggle",
-      ariaLabel: "更多工具與設定",
-      title: "更多操作",
-      className: "icon-only mobile-only",
-    },
-  );
-  mobileMenuToggleBtn.setAttribute("aria-controls", "toolbar-overflow");
+  // 「更多」選單的項目（DL-102 第一步）：保留原本的 data-testid 與點擊行為，只換容器
+  const proposalsBtn = panelBtn("proposals", "提案", "show-proposals", "proposal", () => panels.proposals(host, true));
+  const sharesBtn = panelBtn("shares", "分享", "shares", "share", () => panels.shares(host, true));
+  const deletedBtn = panelBtn("deleted", "最近刪除", "deleted", "deleted", () => panels.deleted(host, true));
+  const shortcutsBtn = button("快捷鍵", () => void showShortcuts(), {
+    testid: "shortcuts-btn",
+    icon: "keyboard",
+    variant: "ghost",
+    title: "鍵盤快捷鍵（Alt+/）",
+    className: "shortcuts-btn",
+  });
+  const logoutBtn = button("登出", () => guard(logout()), { testid: "logout", icon: "logout", variant: "ghost" });
+  for (const btn of [proposalsBtn, sharesBtn, deletedBtn, themeToggleBtn, settingsBtn, shortcutsBtn, logoutBtn]) {
+    btn.setAttribute("role", "menuitem");
+  }
 
-  toolbarOverflowEl = h(
+  // 「更多」選單只放全域功能（DL-102）；文件功能在文件列的「⋯」選單
+  const moreMenuEl = h(
     "div",
-    { className: "toolbar-overflow", id: "toolbar-overflow" },
-    h("div", { className: "toolbar-group toolbar-secondary-actions" }, moveBtn, deleteBtn),
-    h(
-      "div",
-      { className: "toolbar-group toolbar-panels" },
-      panelBtn("history", "歷程", "history", "history", () => panels.history(host, true)),
-      panelBtn("proposals", "提案", "show-proposals", "proposal", () => panels.proposals(host, true)),
-      panelBtn("shares", "分享", "shares", "share", () => panels.shares(host, true)),
-      panelBtn("deleted", "最近刪除", "deleted", "deleted", () => panels.deleted(host, true)),
-    ),
-    h(
-      "div",
-      { className: "toolbar-group toolbar-account" },
-      themeToggleBtn,
-      settingsBtn,
-      button("快捷鍵", () => void showShortcuts(), {
-        testid: "shortcuts-btn",
-        icon: "keyboard",
-        variant: "ghost",
-        title: "鍵盤快捷鍵（Alt+/）",
-        className: "shortcuts-btn",
-      }),
-      button("登出", () => guard(logout()), { testid: "logout", icon: "logout", variant: "ghost" }),
-    ),
+    {
+      className: "toolbar-more-menu",
+      testid: "toolbar-more-menu",
+      id: "toolbar-more-menu",
+      hidden: true,
+      attrs: { role: "menu", "aria-label": "更多選單" },
+    },
+    h("div", { className: "more-menu-group" }, proposalsBtn, sharesBtn, deletedBtn),
+    h("div", { className: "more-menu-sep", attrs: { role: "separator" } }),
+    h("div", { className: "more-menu-group" }, themeToggleBtn, settingsBtn, shortcutsBtn),
+    h("div", { className: "more-menu-sep", attrs: { role: "separator" } }),
+    h("div", { className: "more-menu-group" }, logoutBtn),
   );
+  document.body.append(moreMenuEl);
 
+  moreMenuBtn = button("更多", () => moreMenu?.toggle(), {
+    testid: "more",
+    icon: "more",
+    variant: "ghost",
+    ariaLabel: "更多",
+    title: "更多操作",
+    className: "more-btn",
+  });
+  moreMenuBtn.setAttribute("aria-haspopup", "menu");
+  moreMenuBtn.setAttribute("aria-expanded", "false");
+  moreMenuBtn.setAttribute("aria-controls", "toolbar-more-menu");
+  // 待審提案數量（DL-102）：0 件或取不到時不顯示
+  moreBadgeEl = h("span", { className: "more-badge", testid: "more-badge", hidden: true });
+  moreMenuBtn.append(moreBadgeEl);
+  moreMenu = createPopupMenu({
+    menu: moreMenuEl,
+    anchor: moreMenuBtn,
+    // 主題切換按了不關閉選單，才能連續按
+    stayOpen: (target) => target === themeToggleBtn,
+    onOpen: () => docMenu?.close(false),
+  });
+
+  // 文件「⋯」選單（DL-102 第二步）：改名／移動、分享此文件、刪除；行為沿用現有函式
+  const docMoveBtn = button("改名／移動", () => guard(moveNote()), {
+    testid: "move",
+    icon: "rename",
+    variant: "ghost",
+  });
+  const docShareBtn = button("分享此文件", () => guard(panels.shares(host, true)), {
+    testid: "share-note",
+    icon: "share",
+    variant: "ghost",
+  });
+  const docDeleteBtn = button("刪除", () => guard(removeNote()), {
+    testid: "delete",
+    icon: "trash",
+    variant: "danger",
+  });
+  for (const btn of [docMoveBtn, docShareBtn, docDeleteBtn]) {
+    btn.setAttribute("role", "menuitem");
+  }
+  const docMenuEl = h(
+    "div",
+    {
+      className: "toolbar-more-menu doc-more-menu",
+      testid: "toolbar-doc-menu",
+      id: "toolbar-doc-menu",
+      hidden: true,
+      attrs: { role: "menu", "aria-label": "文件選單" },
+    },
+    h("div", { className: "more-menu-group" }, docMoveBtn, docShareBtn, docDeleteBtn),
+  );
+  document.body.append(docMenuEl);
+
+  const docMoreBtn = button("", () => docMenu?.toggle(), {
+    testid: "doc-more",
+    icon: "more",
+    variant: "ghost",
+    ariaLabel: "文件操作",
+    title: "文件操作：改名／移動、分享、刪除",
+    className: "icon-only doc-more-btn",
+  });
+  docMoreBtn.setAttribute("aria-haspopup", "menu");
+  docMoreBtn.setAttribute("aria-expanded", "false");
+  docMoreBtn.setAttribute("aria-controls", "toolbar-doc-menu");
+  docMenu = createPopupMenu({
+    menu: docMenuEl,
+    anchor: docMoreBtn,
+    onOpen: () => moreMenu?.close(false),
+  });
+
+  const toolbarNewBtn = button("新增", () => addMenu.toggleFromButton(toolbarNewBtn), {
+    testid: "new",
+    icon: "plus",
+    variant: "ghost",
+    title: "新增檔案、短記錄或目錄（Alt+N 直接新增檔案）",
+  });
+  toolbarNewBtn.setAttribute("aria-haspopup", "menu");
+  toolbarNewBtn.setAttribute("aria-expanded", "false");
+
+  // 頂列只放全域功能（DL-102）：側欄切換、品牌、快速開啟、新增、更多
   const header = h(
     "header",
     { className: "toolbar" },
@@ -1303,24 +1783,10 @@ function layout() {
       "div",
       { className: "toolbar-group toolbar-primary-actions" },
       quickOpenBtn,
-      button("新增", () => guard(createNote()), {
-        testid: "new",
-        icon: "plus",
-        variant: "ghost",
-        title: "新增筆記（Alt+N）",
-      }),
-      saveBtn,
-    ),
-    h(
-      "div",
-      { className: "toolbar-group segmented", attrs: { role: "group", "aria-label": "檢視模式" } },
-      viewBtn("edit", "編輯", "Alt+1"),
-      viewBtn("split", "並排", "Alt+2"),
-      viewBtn("preview", "預覽", "Alt+3"),
+      toolbarNewBtn,
     ),
     h("span", { className: "spacer" }),
-    toolbarOverflowEl,
-    mobileMenuToggleBtn,
+    moreMenuBtn,
   );
 
   sidebarBackdropEl = h("div", {
@@ -1332,10 +1798,21 @@ function layout() {
     },
   });
 
+  const sidebarNewBtn = button("", () => addMenu.toggleFromButton(sidebarNewBtn), {
+    testid: "sidebar-new",
+    icon: "plus",
+    variant: "ghost",
+    ariaLabel: "在筆記庫新增",
+    title: "新增檔案、短記錄或目錄（Alt+N 直接新增檔案）",
+    className: "icon-only",
+  });
+  sidebarNewBtn.setAttribute("aria-haspopup", "menu");
+  sidebarNewBtn.setAttribute("aria-expanded", "false");
+  addMenu.attachVaultContext(files);
+
   sidebarEl = h(
     "aside",
     { className: "sidebar", id: "sidebar", attrs: { "aria-label": "筆記導覽" } },
-    h("div", { className: "search-box" }, searchTrigger),
     h(
       "div",
       { className: "sidebar-head" },
@@ -1351,16 +1828,11 @@ function layout() {
           title: "全部展開／收合資料夾",
           className: "icon-only",
         }),
-        button("", () => guard(createNote()), {
-          icon: "plus",
-          variant: "ghost",
-          ariaLabel: "在筆記庫新增筆記",
-          title: "新增筆記（Alt+N）",
-          className: "icon-only",
-        }),
+        sidebarNewBtn,
       ),
     ),
     projectScope.element,
+    calendar.element,
     files,
   );
 
@@ -1372,11 +1844,26 @@ function layout() {
     h("p", { textContent: "開啟筆記後，這裡會顯示即時渲染預覽。" }),
   );
 
+  // 文件列（DL-102 第二步）：路徑與狀態、檢視模式、儲存、歷程、文件「⋯」；
+  // 沒開文件時整列隱藏（syncChrome 控制）
   const contextBar = (contextBarEl = h(
     "div",
-    { className: "context-bar" },
+    { className: "context-bar doc-bar", testid: "doc-bar", attrs: { "aria-label": "文件列" } },
     h("div", { className: "context-path" }, icon("note", "context-icon"), where),
     h("div", { className: "context-meta" }, previewLoading, statePill),
+    h(
+      "div",
+      {
+        className: "toolbar-group segmented doc-view-modes",
+        attrs: { role: "group", "aria-label": "檢視模式" },
+      },
+      viewBtn("edit", "編輯", "Alt+1"),
+      viewBtn("split", "並排", "Alt+2"),
+      viewBtn("preview", "預覽", "Alt+3"),
+    ),
+    saveBtn,
+    historyBtn,
+    docMoreBtn,
   ));
 
   const editorPane = h(
@@ -1410,6 +1897,7 @@ function layout() {
   panesEl = h("div", { className: "panes" }, editorPane, splitterEl, previewPane, emptyStateEl);
   setSplitRatio(50);
   setupSplitter();
+  setupNoteDrag();
 
   settingsOverlayEl = h("div", { className: "settings-overlay", hidden: true });
   workspaceEl = h("div", { className: "workspace" }, contextBar, panesEl, settingsOverlayEl);
@@ -1458,19 +1946,10 @@ function layout() {
 
   narrowQuery.addEventListener("change", (event) => {
     sidebarOpen = !event.matches && !writing.focus;
-    mobileMenuOpen = false;
+    closeMenus();
     syncChrome();
   });
   window.addEventListener("resize", () => syncChrome());
-  document.addEventListener("click", (event) => {
-    if (
-      mobileMenuOpen &&
-      !toolbarOverflowEl.contains(event.target as Node) &&
-      !mobileMenuToggleBtn.contains(event.target as Node)
-    ) {
-      closeMobileMenu();
-    }
-  });
   subscribeTheme((resolved) => {
     preview.setTheme(resolved);
     syncChrome();
@@ -1567,7 +2046,8 @@ window.addEventListener("keydown", (event) => {
     ) {
       return;
     }
-    if (mobileMenuOpen) closeMobileMenu();
+    if (moreMenu?.isOpen()) moreMenu.close();
+    else if (docMenu?.isOpen()) docMenu.close();
     else if (!sidePanelEl.hidden) closePanel();
     else if (settingsOpen) closeSettings();
     else if (sidebarOpen && narrowQuery.matches) {

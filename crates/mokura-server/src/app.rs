@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 use mokura_core::NotePath;
 use serde::Serialize;
 
 use crate::config::Config;
+use crate::db::Backend;
 use crate::error::{Code, Error, Result};
 use crate::search::SearchIndex;
 use crate::state::{State, now};
@@ -69,6 +70,16 @@ impl Limiter {
             entry.1 = entry.1.saturating_sub(1);
         }
     }
+
+    /// 查詢目前時間窗內已使用的次數；未計次或時間窗已過時回傳 0。
+    pub fn used(&self, key: &str, window: Duration) -> u32 {
+        let windows = lock(&self.windows);
+        let now = Instant::now();
+        windows
+            .get(key)
+            .filter(|(start, _)| now.duration_since(*start) < window)
+            .map_or(0, |(_, count)| *count)
+    }
 }
 
 /// 客戶端識別碼 → （來源名稱, 最後回報時間）
@@ -102,6 +113,10 @@ pub struct App {
     unrevoked: Mutex<Vec<String>>,
     /// 進行中的桌面版下載計數
     active_downloads: AtomicUsize,
+    /// 使用中的資料庫後端種類（唯讀顯示用，不需重讀設定或密碼）
+    database_backend: Backend,
+    /// 同一冪等鍵在行程內的鎖，避免並行重覆寫入
+    memo_inflight: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// 同一個資料目錄只允許一個服務
     _lock: File,
 }
@@ -147,9 +162,11 @@ impl App {
         if std::path::absolute(&vault)? == data || data.starts_with(std::path::absolute(&vault)?) {
             return Err(Error::invalid("data_dir 不可放在筆記庫內"));
         }
-        let database = config.database_settings().map_err(Error::invalid)?;
-        if let Some(warning) = crate::db::tls_warning(&database) {
-            tracing::warn!(tls = ?database.tls, "{warning}");
+        let database = config.database().map_err(Error::invalid)?;
+        if let crate::db::Database::Postgres(settings) = &database
+            && let Some(warning) = crate::db::tls_warning(settings)
+        {
+            tracing::warn!(tls = ?settings.tls, "{warning}");
         }
         let index = Arc::new(Mutex::new(SearchIndex::open(&database)?));
         let unpushed = Arc::new(AtomicBool::new(true));
@@ -181,8 +198,8 @@ impl App {
         if let Some(remote) = &config.git.remote {
             store.git().set_remote(remote)?;
         }
-        let database = config.database_settings().map_err(Error::invalid)?;
         let state = State::open(&database, &config.data_dir.join("backups"))?;
+        let database_backend = database.backend();
         let app = Arc::new(Self {
             config,
             store,
@@ -195,6 +212,8 @@ impl App {
             index_stale,
             unrevoked: Mutex::default(),
             active_downloads: AtomicUsize::new(0),
+            database_backend,
+            memo_inflight: Mutex::default(),
             _lock: guard,
         });
         let changed = app.sync_index()?;
@@ -202,6 +221,25 @@ impl App {
             tracing::info!(files = changed, "索引已補齊");
         }
         Ok(app)
+    }
+
+    /// 使用中的資料庫後端種類
+    pub fn database_backend(&self) -> Backend {
+        self.database_backend
+    }
+
+    /// 取得同一冪等鍵在行程內的互斥鎖，確保並行同鍵只寫一次
+    pub fn memo_key_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut inflight = lock(&self.memo_inflight);
+        if let Some(existing) = inflight.get(key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if inflight.len() > 1024 {
+            inflight.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let mutex = Arc::new(Mutex::new(()));
+        inflight.insert(key.to_owned(), Arc::downgrade(&mutex));
+        mutex
     }
 
     /// 記錄誰開著這篇，回傳其他人。超過一分鐘沒回報就當作離開。
@@ -357,5 +395,198 @@ impl App {
             })
         };
         vec![watcher, pusher]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Backend, Database, testing};
+    use crate::state::{Kind, NewToken, Scope};
+
+    fn sqlite_app(dir: &std::path::Path) -> Arc<App> {
+        let mut config =
+            Config::parse("data_dir = \"data\"\n[database]\nbackend = \"sqlite\"\n").unwrap();
+        config.data_dir = dir.join("data");
+        config.vault_dir = Some(dir.join("vault"));
+        App::open(config).unwrap()
+    }
+
+    fn populate(app: &App) {
+        lock(&app.state).set_password("correct horse").unwrap();
+        lock(&app.state)
+            .issue(&NewToken {
+                label: "probe".into(),
+                kind: Kind::User,
+                scope: Scope::Read,
+                days: None,
+            })
+            .unwrap();
+        app.store
+            .create(
+                &NotePath::parse("筆記.md").unwrap(),
+                "# 標題\n內容\n".as_bytes(),
+                &Source::Web,
+                false,
+            )
+            .unwrap();
+    }
+
+    fn checkpoint(file: &std::path::Path) {
+        let conn = rusqlite::Connection::open(file).unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+    }
+
+    /// 保留檔案開頭的 SQLite header，只把指定資料表的 rootpage 覆寫成壞頁，
+    /// 驗證健康檢查真的讀磁碟上的資料表，而非只跑 `SELECT 1` 或讀記憶體快取。
+    fn corrupt_table_page(file: &std::path::Path, table: &str) {
+        use std::io::{Seek as _, SeekFrom, Write as _};
+        checkpoint(file);
+        let (page_size, rootpage): (u64, u64) = {
+            let conn = rusqlite::Connection::open(file).unwrap();
+            let page_size: i64 = conn
+                .query_row("PRAGMA page_size", [], |row| row.get(0))
+                .unwrap();
+            let rootpage: i64 = conn
+                .query_row(
+                    "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (
+                u64::try_from(page_size).unwrap(),
+                u64::try_from(rootpage).unwrap(),
+            )
+        };
+        assert!(rootpage >= 2, "{table} rootpage={rootpage}");
+        let mut handle = fs::OpenOptions::new().write(true).open(file).unwrap();
+        handle
+            .seek(SeekFrom::Start((rootpage - 1) * page_size))
+            .unwrap();
+        handle
+            .write_all(&vec![0xff; usize::try_from(page_size).unwrap()])
+            .unwrap();
+        handle.sync_all().unwrap();
+    }
+
+    /// DL-079：Unix 上 `app_state.db`、`search.db` 與各自 `-wal`、`-shm` 一律為 0600，
+    /// 既有檔案權限過寬時開啟也會收緊。
+    #[cfg(unix)]
+    #[test]
+    fn dl079_sqlite_permissions_are_0600_including_wal_shm_and_existing() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = testing::Fixture::with(Backend::Sqlite);
+        let data = fixture.dir().join("data");
+        let state_db = data.join(crate::state::SQLITE_FILE);
+        let search_db = data.join(crate::search::SQLITE_FILE);
+        let mode_of =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let sidecars = |base: &std::path::Path| {
+            [
+                base.to_path_buf(),
+                std::path::PathBuf::from(format!("{}-wal", base.display())),
+                std::path::PathBuf::from(format!("{}-shm", base.display())),
+            ]
+        };
+
+        {
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            for path in sidecars(&state_db).into_iter().chain(sidecars(&search_db)) {
+                assert!(path.is_file(), "缺少 {}", path.display());
+                assert_eq!(mode_of(&path), 0o600, "{}", path.display());
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+                assert_eq!(mode_of(&path), 0o644, "{}", path.display());
+            }
+            // 在 WAL／SHM 仍在磁碟時重新開啟，應把既有主檔與 sidecar 全收緊回 0600
+            let _reopened_state =
+                State::open(&Database::Sqlite(data.clone()), &data.join("backups")).unwrap();
+            let _reopened_index = SearchIndex::open(&Database::Sqlite(data.clone())).unwrap();
+            for path in sidecars(&state_db).into_iter().chain(sidecars(&search_db)) {
+                assert_eq!(mode_of(&path), 0o600, "重開後未收緊 {}", path.display());
+            }
+        }
+
+        // 關閉後重新用 App::open 開啟既有過寬權限的檔案，同樣收緊為 0600
+        for path in [&state_db, &search_db] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let app = sqlite_app(fixture.dir());
+        assert!(app.database_healthy());
+        for path in [&state_db, &search_db] {
+            assert_eq!(mode_of(path), 0o600, "App 重開未收緊 {}", path.display());
+        }
+    }
+
+    /// DL-079：健康檢查實際讀取 `app_state.db` 與 `search.db`；遺失、換檔、表頭或資料表損壞都要回報不健康。
+    #[test]
+    fn dl079_sqlite_health_detects_missing_and_corrupt_files() {
+        // 1. 遺失 search.db
+        {
+            let fixture = testing::Fixture::with(Backend::Sqlite);
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            assert!(app.database_healthy());
+            fs::remove_file(fixture.dir().join("data").join(crate::search::SQLITE_FILE)).unwrap();
+            assert!(!app.database_healthy());
+        }
+        // 2. 遺失 app_state.db
+        {
+            let fixture = testing::Fixture::with(Backend::Sqlite);
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            assert!(app.database_healthy());
+            fs::remove_file(fixture.dir().join("data").join(crate::state::SQLITE_FILE)).unwrap();
+            assert!(!app.database_healthy());
+        }
+        // 3. search.db 表頭損壞
+        {
+            let fixture = testing::Fixture::with(Backend::Sqlite);
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            let file = fixture.dir().join("data").join(crate::search::SQLITE_FILE);
+            checkpoint(&file);
+            fs::write(&file, b"not a sqlite file").unwrap();
+            assert!(!app.database_healthy());
+        }
+        // 4. search.db 資料表頁損壞（保留表頭，只壞 notes 的 rootpage）
+        {
+            let fixture = testing::Fixture::with(Backend::Sqlite);
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            assert!(app.database_healthy());
+            let file = fixture.dir().join("data").join(crate::search::SQLITE_FILE);
+            corrupt_table_page(&file, "notes");
+            assert!(!app.database_healthy());
+        }
+        // 5. app_state.db 資料表頁損壞（保留表頭，只壞 account 的 rootpage）
+        {
+            let fixture = testing::Fixture::with(Backend::Sqlite);
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            assert!(app.database_healthy());
+            let file = fixture.dir().join("data").join(crate::state::SQLITE_FILE);
+            corrupt_table_page(&file, "account");
+            assert!(!app.database_healthy());
+        }
+        // 6. 被換成沒有 notes 表的其他 SQLite 檔
+        {
+            let fixture = testing::Fixture::with(Backend::Sqlite);
+            let app = sqlite_app(fixture.dir());
+            populate(&app);
+            let file = fixture.dir().join("data").join(crate::search::SQLITE_FILE);
+            checkpoint(&file);
+            let foreign = fixture.dir().join("foreign.db");
+            {
+                let conn = rusqlite::Connection::open(&foreign).unwrap();
+                conn.execute_batch("CREATE TABLE other(x INTEGER);")
+                    .unwrap();
+            }
+            fs::copy(&foreign, &file).unwrap();
+            assert!(!app.database_healthy());
+        }
     }
 }

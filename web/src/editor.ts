@@ -548,6 +548,17 @@ export class Editor {
   }
 }
 
+function bindReadOnlyTheme(parent: HTMLElement, compartment: Compartment, dispatch: (effect: ReturnType<Compartment["reconfigure"]>) => void) {
+  let unsubscribe = () => {};
+  unsubscribe = subscribeTheme((resolved) => {
+    if (!parent.isConnected) {
+      unsubscribe();
+      return;
+    }
+    dispatch(compartment.reconfigure(buildTheme(resolved === "dark")));
+  });
+}
+
 /** 左右兩欄的唯讀差異；已開啟時亦隨主題切換同步更新 */
 export function diffView(left: string, right: string): HTMLElement {
   const parent = document.createElement("div");
@@ -563,15 +574,32 @@ export function diffView(left: string, right: string): HTMLElement {
     ],
   });
   const merge = new MergeView({ parent, a: side(left), b: side(right), collapseUnchanged: {} });
-  let unsubscribe = () => {};
-  unsubscribe = subscribeTheme((resolved) => {
-    if (!parent.isConnected) {
-      unsubscribe();
-      return;
-    }
-    const effect = diffTheme.reconfigure(buildTheme(resolved === "dark"));
+  bindReadOnlyTheme(parent, diffTheme, (effect) => {
     merge.a.dispatch({ effects: effect });
     merge.b.dispatch({ effects: effect });
+  });
+  return parent;
+}
+
+/** 唯讀版本內容檢視；已開啟時亦隨主題切換同步更新 */
+export function versionView(doc: string): HTMLElement {
+  const parent = document.createElement("div");
+  parent.className = "history-version-view";
+  const viewTheme = new Compartment();
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({
+      doc,
+      extensions: [
+        ...base,
+        viewTheme.of(buildTheme(getResolvedTheme() === "dark")),
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+      ],
+    }),
+  });
+  bindReadOnlyTheme(parent, viewTheme, (effect) => {
+    view.dispatch({ effects: effect });
   });
   return parent;
 }

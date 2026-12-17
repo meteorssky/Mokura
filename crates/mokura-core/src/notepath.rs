@@ -78,7 +78,12 @@ impl NotePath {
                 return Ok(None);
             };
             current.push(name);
-            let kind = fs::symlink_metadata(&current)?.file_type();
+            // 列出資料夾之後、查屬性之前，檔案可能剛被改名或刪除：視為不存在
+            let kind = match fs::symlink_metadata(&current) {
+                Ok(meta) => meta.file_type(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
             if kind.is_symlink() {
                 return Err(VaultError::OutsideVault);
             }
@@ -150,6 +155,27 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
     use proptest::prelude::*;
+
+    /// 一邊建立刪除、一邊尋找：不可回傳 I/O 錯誤（Windows 刪除中的檔案行為不同，只在 Unix 跑）
+    #[cfg(unix)]
+    #[test]
+    fn find_tolerates_concurrent_removal() {
+        let dir = TempDir::new("find-race");
+        let file = dir.0.join("a.md");
+        let path = NotePath::parse("a.md").unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    fs::write(&file, "x").unwrap();
+                    fs::remove_file(&file).unwrap();
+                }
+            });
+            let failed = (0..50_000).find_map(|_| path.find(&dir.0).err());
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(failed.is_none(), "{failed:?}");
+        });
+    }
 
     /// COR-04：逃逸案例清單。
     #[test]

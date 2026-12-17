@@ -39,11 +39,10 @@ export interface Folder {
   notes: string[];
 }
 
-export function tree(paths: string[]): Folder {
+export function tree(paths: string[], extraFolders: string[] = []): Folder {
   const root: Folder = { folders: new Map(), notes: [] };
-  for (const path of paths) {
-    const parts = path.split("/");
-    parts.pop();
+  const ensureFolder = (folderPath: string): Folder => {
+    const parts = folderPath.split("/").filter(Boolean);
     let node = root;
     for (const part of parts) {
       let next = node.folders.get(part);
@@ -53,6 +52,16 @@ export function tree(paths: string[]): Folder {
       }
       node = next;
     }
+    return node;
+  };
+  for (const folder of extraFolders) {
+    ensureFolder(folder);
+  }
+  for (const path of paths) {
+    const parts = path.split("/");
+    const file = parts.pop();
+    if (!file) continue;
+    const node = ensureFolder(parts.join("/"));
     node.notes.push(path);
   }
   return root;

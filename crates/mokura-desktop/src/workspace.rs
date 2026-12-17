@@ -1298,7 +1298,7 @@ impl Workspace {
         self.toggle_settings(window, cx);
     }
 
-    fn settings_view(&self, pal: &Palette, cx: &mut Context<Self>) -> Div {
+    fn settings_view(&self, tier: ResponsiveTier, pal: &Palette, cx: &mut Context<Self>) -> Div {
         let vault = self.vault.as_ref().map(|v| v.root().display().to_string());
         crate::settings::settings_page(
             theme::current_pref(cx),
@@ -1311,6 +1311,7 @@ impl Workspace {
                     this.connect_mode(window, cx);
                 })),
             },
+            tier,
             pal,
             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
             Box::new(cx.listener(|this, pref: &ThemePref, window, cx| {
@@ -1952,7 +1953,7 @@ impl Render for Workspace {
                 .is_some_and(|m| m.contains("外部被修改"));
         let context_extra = external_reloaded.then(|| SharedString::from("外部變更已重新載入"));
         let workspace_pane = if self.settings_open {
-            self.settings_view(&pal, cx).into_any_element()
+            self.settings_view(tier, &pal, cx).into_any_element()
         } else if self.home_open {
             self.render_home_view(window, &pal, cx).into_any_element()
         } else {

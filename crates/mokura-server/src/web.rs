@@ -100,9 +100,9 @@ fn principal(id: &str) -> Principal {
         id: format!("web:{id}"),
         label: "web".into(),
         kind: Kind::User,
-        scope: Scope::Admin,
-        collections: Vec::new(),
+        scope: Scope::Write,
         session: true,
+        entrypoint: crate::state::Entrypoint::Rest,
     }
 }
 

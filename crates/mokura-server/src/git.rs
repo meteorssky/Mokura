@@ -462,7 +462,7 @@ pub fn check_rev(rev: &str) -> Result<()> {
     }
 }
 
-/// 點開頭的是系統資料（`.mokura` 例外，要進歷程）；暫存檔與作業系統雜檔不收
+/// 點開頭的是系統資料（`.mokura` 與資料夾內 `.gitkeep` 例外，要進歷程）；暫存檔與作業系統雜檔不收
 fn tracked_by_mokura(path: &str) -> bool {
     // 結尾斜線是筆記庫裡的另一個 Git 儲存庫
     if path.ends_with('/') {
@@ -471,7 +471,9 @@ fn tracked_by_mokura(path: &str) -> bool {
     let mut parts = path.split('/').enumerate().peekable();
     while let Some((index, part)) = parts.next() {
         let last = parts.peek().is_none();
-        if part.starts_with('.') && !(index == 0 && part == ".mokura" && !last) {
+        let allowed_dot =
+            (index == 0 && part == ".mokura" && !last) || (index > 0 && last && part == ".gitkeep");
+        if part.starts_with('.') && !allowed_dot {
             return false;
         }
         if last && (part.ends_with(".mokura-tmp") || part == "Thumbs.db" || part == "desktop.ini") {
@@ -524,8 +526,13 @@ mod tests {
     fn wrt10_system_files_are_not_recorded() {
         assert!(tracked_by_mokura("a/b.md"));
         assert!(tracked_by_mokura(".mokura/collections.toml"));
+        assert!(tracked_by_mokura("folder/.gitkeep"));
+        assert!(tracked_by_mokura("a/b/.gitkeep"));
         for path in [
             ".git/x",
+            ".gitkeep",
+            ".hidden/.gitkeep",
+            "a/.hidden/.gitkeep",
             "a/.x.md.1.mokura-tmp",
             ".mokura",
             "a/.mokura/x",
